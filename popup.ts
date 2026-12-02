@@ -13,6 +13,9 @@ const modeInputs = Array.from(document.querySelectorAll<HTMLInputElement>('input
 const statusText = document.querySelector<HTMLParagraphElement>('#proxy-status')!;
 const socksEndpoint = document.querySelector<HTMLElement>('#socks-endpoint')!;
 const statusIcon = document.querySelector<HTMLImageElement>('#proxy-status-icon')!;
+const settingsLink = document.querySelector<HTMLElement>('.settings-link');
+const popupFooter = document.querySelector<HTMLElement>('.popup-footer');
+const scopeNote = document.querySelector<HTMLElement>('.scope-note');
 
 let busy = true;
 let blocked = false;
@@ -40,8 +43,9 @@ function render(status: ProxyStatus) {
     showStatus(statusText, proxyBlockedMessage(status.blockedBy), true);
   } else if (status.portToApply !== undefined) {
     showStatus(statusText, `点击「本机 SOCKS5」可改用已保存的端口 ${status.portToApply}`);
-  } else if (status.mode === 'other') {
-    showStatus(statusText, '当前是其他代理模式，选择一项即可替换');
+  } else if (status.mode === 'direct' || status.mode === 'other') {
+    const modeName = status.mode === 'direct' ? '直连模式' : '其他代理模式';
+    showStatus(statusText, `当前是${modeName}，选择一项即可替换`);
   } else {
     showStatus(statusText, `当前：${proxyModeLabel(status.mode)}`);
   }
@@ -77,7 +81,7 @@ async function refresh(errorMessage?: string) {
 for (const input of modeInputs) {
   input.addEventListener('click', async () => {
     if (!input.checked || busy || blocked) return;
-    const mode: ProxyMode = input.value === 'socks5' ? 'socks5' : 'direct';
+    const mode: ProxyMode = input.value === 'socks5' ? 'socks5' : 'system';
     if (currentStatus?.mode === mode && currentStatus.portToApply === undefined) return;
     busy = true;
     updateDisabled();
@@ -100,6 +104,9 @@ if (chrome.extension.inIncognitoContext) {
   busy = false;
   blocked = true;
   updateDisabled();
+  if (settingsLink) settingsLink.hidden = true;
+  if (popupFooter) popupFooter.hidden = true;
+  if (scopeNote) scopeNote.hidden = true;
   showStatus(statusText, '请在普通窗口中切换代理');
 } else {
   chrome.proxy.settings.onChange.addListener(() => {

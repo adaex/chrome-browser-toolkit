@@ -36,7 +36,7 @@ test('一次性代理切换页创建和 URL 更新时不执行去重或全屏吸
   tabQueries = 0;
   windowReads = 0;
 
-  const switchUrl = 'chrome-extension://test-extension/switch.html?mode=direct';
+  const switchUrl = 'chrome-extension://test-extension/switch.html?mode=system';
   listeners.created({
     id: 100,
     groupId: -1,

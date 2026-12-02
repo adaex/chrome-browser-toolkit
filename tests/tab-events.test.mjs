@@ -200,7 +200,7 @@ test('全屏吸附读取源窗口期间导航到切换页，不能按旧窗口�
   chrome.tabs.move = async id => { moves.push(id); };
   listeners.created(item);
   await waitFor(() => !!finishWindow);
-  const url = chrome.runtime.getURL('switch.html?mode=direct');
+  const url = chrome.runtime.getURL('switch.html?mode=system');
   listeners.updated(1, { url }, { ...item, url });
   finishWindow({ type: 'normal', state: 'normal', tabs: [item] });
   await drain();
@@ -213,7 +213,7 @@ test('查询前已导航到切换页，取消原来的创建任务', async t => 
   chrome.runtime.getURL = path => `chrome-extension://test/${path}`;
   const queries = t.mock.method(chrome.tabs, 'query').mock;
   listeners.created(item);
-  const url = chrome.runtime.getURL('switch.html?mode=direct');
+  const url = chrome.runtime.getURL('switch.html?mode=system');
   listeners.updated(1, { url }, { ...item, url });
   await drain();
   assert.equal(queries.callCount(), 0);

@@ -14,20 +14,86 @@ globalThis.setTimeout = (...args) => {
 
 let pageId = 0;
 
+function createMockElement(tag, onDownload) {
+  const attributes = new Map();
+  const children = [];
+  return Object.assign(new EventTarget(), {
+    tagName: tag.toUpperCase(),
+    className: '',
+    textContent: '',
+    value: '',
+    checked: false,
+    disabled: false,
+    hidden: false,
+    open: false,
+    href: '',
+    download: '',
+    target: '',
+    rel: '',
+    title: '',
+    type: '',
+    children,
+    attributes,
+    classList: { toggle() {} },
+    setAttribute(name, value) { attributes.set(name, String(value)); },
+    getAttribute(name) { return attributes.get(name) ?? null; },
+    append(...nodes) { children.push(...nodes); },
+    replaceChildren(...nodes) { children.length = 0; children.push(...nodes); },
+    click() {
+      if (this.disabled) return;
+      if (this.tagName === 'A' && this.download && onDownload) {
+        onDownload(this);
+        return;
+      }
+      this.dispatchEvent(new Event('click'));
+    },
+  });
+}
+
+function findAll(root, predicate, result = []) {
+  if (predicate(root)) result.push(root);
+  for (const child of root.children ?? []) findAll(child, predicate, result);
+  return result;
+}
+
+function makeSnapshot(id, title, overrides = {}) {
+  return {
+    id,
+    title,
+    color: 'blue',
+    tabs: [{ url: `https://example.com/${id}`, title: `页面 ${id}` }],
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function archiveKeyOf(id, deletedAtMs, suffix = id) {
+  return `tabg:a:${id}:${deletedAtMs}:00000000-0000-4000-8000-${String(suffix).padStart(12, '0')}`;
+}
+
 async function openOptions(local, incognito = false) {
   const nodes = new Map();
   const downloads = [];
   const downloadLinks = [];
+  const copied = [];
   const page = new EventTarget();
   globalThis.window = page;
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      clipboard: {
+        async writeText(text) {
+          copied.push(text);
+        },
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
   function element(selector) {
     if (!nodes.has(selector)) {
       const node = selector === '#proxy-status-icon'
         ? createImage()
-        : Object.assign(new EventTarget(), {
-            textContent: '', value: '', checked: false, disabled: false, classList: { toggle() {} },
-            click() { if (!this.disabled) this.dispatchEvent(new Event('click')); },
-          });
+        : createMockElement('div');
       nodes.set(selector, node);
     }
     return nodes.get(selector);
@@ -46,18 +112,15 @@ async function openOptions(local, incognito = false) {
   globalThis.document = Object.assign(new EventTarget(), {
     querySelector: element,
     createElement(tag) {
-      assert.equal(tag, 'a');
-      return {
-        click() {
-          downloads.push(resolveObjectURL(this.href));
-          downloadLinks.push({ download: this.download, href: this.href });
-        },
-      };
+      return createMockElement(tag, link => {
+        downloads.push(resolveObjectURL(link.href));
+        downloadLinks.push({ download: link.download, href: link.href });
+      });
     },
   });
   await import(`../dist/options.js?page=${++pageId}`);
   await flush();
-  return { element, downloads, downloadLinks, page };
+  return { element, downloads, downloadLinks, copied, page };
 }
 
 function change(input, checked) {
@@ -192,8 +255,9 @@ test('没有独立布尔值时沿用旧值，仅显式 false 关闭，读取不�
   assert.deepEqual(local.writes, []);
 });
 
-test('计数期间展开预览，旧计数先返回也要等预览读完才能刷新', async t => {
-  const local = createStorage({ 'tabg:a:1:100:00000000-0000-4000-8000-000000000000': { title: '归档' } });
+test('刷新期间展开原始 JSON 预览，旧刷新先返回也要等预览读完才能刷新', async t => {
+  const archiveKey = archiveKeyOf(1, 100);
+  const local = createStorage({ [archiveKey]: makeSnapshot(1, '归档') });
   const { element } = await openOptions(local);
   let finishListing, finishPreview;
   t.mock.method(local, 'getKeys', () => new Promise(resolve => { finishListing = resolve; }));
@@ -217,7 +281,8 @@ test('计数期间展开预览，旧计数先返回也要等预览读完才能�
 });
 
 test('预览已展开时连点刷新只读一次，读取失败后可以重试', async t => {
-  const local = createStorage({ 'tabg:a:1:100:00000000-0000-4000-8000-000000000000': { title: '归档' } });
+  const archiveKey = archiveKeyOf(1, 100);
+  const local = createStorage({ [archiveKey]: makeSnapshot(1, '归档') });
   const { element } = await openOptions(local);
   toggleDetails(element('#backup-details'), true);
   await flush();
@@ -242,8 +307,8 @@ test('预览已展开时连点刷新只读一次，读取失败后可以重试',
   assert.deepEqual(JSON.parse(element('#backup-output').textContent), local.data);
 });
 
-test('无痕设置页不会读写普通窗口的端口、开关或备份', async t => {
-  const local = createStorage({ 'tabg:g:1': { title: '普通窗口' }, proxyPort: 1080 });
+test('无痕设置页不会读写普通窗口的端口、开关或备份，并隐藏备份视图控件', async t => {
+  const local = createStorage({ 'tabg:g:1': makeSnapshot(1, '普通窗口'), proxyPort: 1080 });
   const enumerate = t.mock.method(local, 'getKeys').mock;
   const reads = t.mock.method(local, 'get').mock;
   const { element, downloads } = await openOptions(local, true);
@@ -262,6 +327,10 @@ test('无痕设置页不会读写普通窗口的端口、开关或备份', async
   assert.equal(element('#proxy-port').disabled, true);
   assert.equal(element('#deduplicate').disabled, true);
   assert.equal(element('#fullscreen').disabled, true);
+  assert.equal(element('#backup-toolbar').hidden, true);
+  assert.equal(element('#backup-list').hidden, true);
+  assert.equal(element('#backup-load-more').hidden, true);
+  assert.equal(element('#backup-details').hidden, true);
   assert.deepEqual(downloads, []);
   assert.equal(element('#backup-output').textContent, '');
 });
@@ -279,11 +348,11 @@ test('一个开关写入失败，另一个保存成功后仍提示需要重试�
 
 test('预览未刷新时，导出的 JSON 仍是点击时的最新备份', async () => {
   const key = 'tabg:g:1';
-  const local = createStorage({ [key]: { title: '原组名' } });
+  const local = createStorage({ [key]: makeSnapshot(1, '原组名') });
   const { element, downloads } = await openOptions(local);
   toggleDetails(element('#backup-details'), true);
   await flush();
-  await local.set({ [key]: { title: '新组名' } });
+  await local.set({ [key]: makeSnapshot(1, '新组名') });
   element('#export').click();
   await flush();
   assert.equal(JSON.parse(element('#backup-output').textContent)[key].title, '原组名');
@@ -307,10 +376,12 @@ test('并发刷新晚于导出失败返回时，保留导出错误提示', async
 });
 
 for (const hasGetKeys of [true, false]) {
-  test(`收起时只计数，展开、刷新和导出按需读取新旧备份（getKeys=${hasGetKeys}）`, async t => {
+  test(`默认只拉取展示所需备份且不序列化原始 JSON，展开与导出按需读取全量（getKeys=${hasGetKeys}）`, async t => {
+    const archive1 = archiveKeyOf(1, 100, 1);
+    const archive2 = archiveKeyOf(2, 200, 2);
     const backups = {
-      'tabg:g:1': { title: '存活组' },
-      'tabg:a:1:100:00000000-0000-4000-8000-000000000000': { title: '归档' },
+      'tabg:g:1': makeSnapshot(1, '存活组'),
+      [archive1]: makeSnapshot(1, '归档', { deletedAt: '1970-01-01T00:00:00.100Z' }),
       tabGroupBackup: { groups: {} },
     };
     const local = createStorage({ ...backups, 'tabg:meta': {}, proxyPort: 8080 });
@@ -321,20 +392,23 @@ for (const hasGetKeys of [true, false]) {
     const { element, downloads } = await openOptions(local);
     const output = element('#backup-output');
     const status = element('#backup-status');
-    assert.match(status.textContent, /1 份组快照、1 条历史归档.*旧版/);
+    assert.match(status.textContent, /1 份组快照、1 条历史归档.*旧版.*约/);
     assert.equal(output.textContent, '');
     assert.equal(stringify.callCount(), 0);
     const backupReads = get.calls.map(call => call.arguments[0]).filter(keys =>
       keys == null || [keys].flat().some(key => Object.hasOwn(backups, key)));
-    assert.deepEqual(backupReads, hasGetKeys ? [] : [null]);
+    assert.deepEqual(backupReads, hasGetKeys ? [['tabg:g:1', archive1]] : [null]);
     if (hasGetKeys) assert.equal(enumerate.callCount(), 1);
 
-    backups['tabg:a:2:200:00000000-0000-4000-8000-000000000001'] = local.data['tabg:a:2:200:00000000-0000-4000-8000-000000000001'] = { title: '新归档' };
+    backups[archive2] = local.data[archive2] = makeSnapshot(2, '新归档', { deletedAt: '1970-01-01T00:00:00.200Z' });
     get.resetCalls();
     element('#refresh').click();
     await flush();
     assert.match(status.textContent, /2 条历史归档/);
-    assert.deepEqual(get.calls.map(call => call.arguments[0]), hasGetKeys ? [] : [null]);
+    assert.deepEqual(
+      get.calls.map(call => call.arguments[0]),
+      hasGetKeys ? [['tabg:g:1', archive2, archive1]] : [null],
+    );
     assert.equal(stringify.callCount(), 0);
 
     const details = element('#backup-details');
@@ -343,7 +417,7 @@ for (const hasGetKeys of [true, false]) {
     assert.deepEqual(JSON.parse(output.textContent), backups);
     assert.equal(get.calls.at(-1).arguments[0], null);
 
-    backups['tabg:g:1'] = local.data['tabg:g:1'] = { title: '更新组名' };
+    backups['tabg:g:1'] = local.data['tabg:g:1'] = makeSnapshot(1, '更新组名');
     element('#refresh').click();
     await flush();
     assert.deepEqual(JSON.parse(output.textContent), backups);
@@ -359,6 +433,113 @@ for (const hasGetKeys of [true, false]) {
     assert.equal(output.textContent, '');
   });
 }
+
+test('备份列表按删除时间倒序分页读取，点击加载更多拉取下一页，失败可重试', async t => {
+  const initial = {
+    'tabg:g:1': makeSnapshot(1, '存活旧', { updatedAt: '2026-01-01T00:00:00.000Z' }),
+    'tabg:g:2': makeSnapshot(2, '存活新', { updatedAt: '2026-01-02T00:00:00.000Z' }),
+  };
+  for (let i = 1; i <= 25; i++) {
+    initial[archiveKeyOf(i, i * 1000, i)] = makeSnapshot(i, `归档-${i}`, {
+      deletedAt: new Date(i * 1000).toISOString(),
+    });
+  }
+  const local = createStorage(initial);
+  const get = t.mock.method(local, 'get').mock;
+  const { element } = await openOptions(local);
+
+  const backupReads = get.calls
+    .map(call => call.arguments[0])
+    .filter(keys => Array.isArray(keys) && keys.some(key => key.startsWith('tabg:')));
+  assert.equal(backupReads.length, 1);
+  // 2 份存活组 + 首屏 20 条最近归档，不读取第 21~25 条旧归档
+  assert.equal(backupReads[0].length, 22);
+  assert.equal(backupReads[0].includes(archiveKeyOf(25, 25_000, 25)), true);
+  assert.equal(backupReads[0].includes(archiveKeyOf(5, 5_000, 5)), false);
+
+  const titles = () => findAll(element('#backup-list'), node => node.className.includes('group-title')).map(n => n.textContent);
+  const initialTitles = titles();
+  assert.deepEqual(initialTitles.slice(0, 4), ['存活新', '存活旧', '归档-25', '归档-24']);
+  assert.equal(initialTitles.at(-1), '归档-6');
+
+  const loadMore = element('#backup-load-more');
+  assert.equal(loadMore.hidden, false);
+  assert.match(loadMore.textContent, /剩余 5 条/);
+
+  // 加载更多失败时保留错误提示并允许重试
+  t.mock.method(console, 'error', () => {});
+  get.mockImplementationOnce(async () => { throw new Error('模拟翻页失败'); });
+  loadMore.click();
+  await flush();
+  assert.match(element('#backup-search-status').textContent, /加载更多归档失败/);
+  assert.equal(loadMore.disabled, false);
+
+  loadMore.click();
+  await flush();
+  assert.equal(loadMore.hidden, true);
+  assert.equal(element('#backup-search-status').hidden, true);
+  assert.equal(titles().length, 27);
+  assert.equal(titles().at(-1), '归档-1');
+});
+
+test('备份搜索按需拉取剩余历史归档，支持多词过滤、安全链接渲染与一键复制', async () => {
+  const initial = {
+    'tabg:g:1': makeSnapshot(1, '常用工具', {
+      tabs: [
+        { url: 'https://example.com/docs', title: '开发文档' },
+        { url: 'javascript:alert(1)', title: '危险协议' },
+        { url: 'chrome://settings/', title: '浏览器设置' },
+      ],
+    }),
+  };
+  for (let i = 1; i <= 22; i++) {
+    initial[archiveKeyOf(i, i * 1000, i)] = makeSnapshot(i, i === 1 ? '历史项目 Alpha' : `归档-${i}`, {
+      tabs: [{ url: `https://site.test/${i}`, title: i === 1 ? '目标页面 Beta' : `页面 ${i}` }],
+      deletedAt: new Date(i * 1000).toISOString(),
+    });
+  }
+  const local = createStorage(initial);
+  const { element, copied } = await openOptions(local);
+
+  // 校验安全链接：只有 https 渲染为 <a>，javascript: 和 chrome:// 渲染为普通文本
+  const links = findAll(element('#backup-list'), node => node.tagName === 'A');
+  assert.equal(links.some(link => link.href === 'https://example.com/docs'), true);
+  assert.equal(links.some(link => link.href.startsWith('javascript:') || link.href.startsWith('chrome:')), false);
+  const nonLinkTexts = findAll(element('#backup-list'), node => node.className === 'backup-tab-text').map(n => n.textContent);
+  assert.deepEqual(nonLinkTexts, ['危险协议', '浏览器设置']);
+
+  // 测试复制全部网址和复制 Markdown
+  const buttons = findAll(element('#backup-list'), node => node.tagName === 'BUTTON');
+  buttons[0].click();
+  buttons[1].click();
+  await flush();
+  assert.equal(copied[0], 'https://example.com/docs\njavascript:alert(1)\nchrome://settings/');
+  assert.match(copied[1], /^## 常用工具\n- \[开发文档\]\(https:\/\/example\.com\/docs\)/);
+  assert.equal(buttons[0].textContent, '已复制');
+
+  // 搜索落在第 22 条（首屏未加载的旧归档），自动拉取并命中
+  const search = element('#backup-search');
+  search.value = 'alpha beta';
+  search.dispatchEvent(new Event('input'));
+  await flush();
+  const matchedTitles = findAll(element('#backup-list'), node => node.className.includes('group-title')).map(n => n.textContent);
+  assert.deepEqual(matchedTitles, ['历史项目 Alpha']);
+  assert.match(element('#backup-search-status').textContent, /0 份存活组、1 条历史归档/);
+  assert.equal(element('#backup-load-more').hidden, true);
+
+  // 无匹配提示
+  search.value = '完全不存在的关键字';
+  search.dispatchEvent(new Event('input'));
+  await flush();
+  assert.match(findAll(element('#backup-list'), node => node.className === 'backup-empty')[0].textContent, /没有找到/);
+
+  // 清空搜索恢复列表
+  search.value = '';
+  search.dispatchEvent(new Event('input'));
+  await flush();
+  assert.equal(element('#backup-search-status').hidden, true);
+  assert.equal(findAll(element('#backup-list'), node => node.className.includes('group-title')).length, 23);
+});
 
 test('开关首次读取完成前禁用，读取失败保持禁用，切回重试成功后启用', async t => {
   const local = createStorage({ 'featureSettings.deduplicate': false });
@@ -441,7 +622,7 @@ test('导出 JSON 使用本地日期命名并延迟撤销 Blob URL，点击异�
   globalThis.Date = FakeDate;
   t.after(() => { globalThis.Date = NativeDate; });
 
-  const local = createStorage({ 'tabg:g:1': { title: '测试组' } });
+  const local = createStorage({ 'tabg:g:1': makeSnapshot(1, '测试组') });
   const { element, downloadLinks } = await openOptions(local);
 
   element('#export').click();

@@ -4,8 +4,8 @@ const DEFAULT_SOCKS5_PORT = 1080;
 
 export const PROXY_PORT_KEY = 'proxyPort';
 
-export type ProxyMode = 'direct' | 'socks5';
-export type ProxyModeState = ProxyMode | 'system' | 'other';
+export type ProxyMode = 'system' | 'socks5';
+export type ProxyModeState = ProxyMode | 'direct' | 'other';
 export type ProxyBlockReason = 'other_extension' | 'not_controllable';
 export const PROXY_MESSAGE = 'proxyWrite';
 
@@ -39,7 +39,7 @@ const GRAY_ACTION_ICONS = {
 } as const;
 
 const ACTION_ICONS = {
-  direct: {
+  system: {
     16: '/icon/icon_16.png',
     32: '/icon/icon_32.png',
     48: '/icon/icon_48.png',
@@ -49,14 +49,14 @@ const ACTION_ICONS = {
     32: '/icon/socks5_32.png',
     48: '/icon/socks5_48.png',
   },
-  system: GRAY_ACTION_ICONS,
+  direct: GRAY_ACTION_ICONS,
   other: GRAY_ACTION_ICONS,
 } as const;
 
 const PAGE_ICONS: Record<ProxyModeState, string> = {
-  direct: 'icon/icon.svg',
+  system: 'icon/icon.svg',
   socks5: 'icon/socks5.svg',
-  system: 'icon/other.svg',
+  direct: 'icon/other.svg',
   other: 'icon/other.svg',
 };
 
@@ -90,9 +90,9 @@ export function proxyModeOf(value: chrome.proxy.ProxyConfig): ProxyModeState {
 }
 
 export function proxyModeLabel(mode: ProxyModeState): string {
-  if (mode === 'direct') return '直连';
+  if (mode === 'system') return '跟随系统';
   if (mode === 'socks5') return '本机 SOCKS5';
-  if (mode === 'system') return '跟随系统设置';
+  if (mode === 'direct') return '直连';
   return '其他代理模式';
 }
 
@@ -120,19 +120,21 @@ export async function loadProxyPort(): Promise<number> {
 }
 
 async function writeProxyMode(mode: ProxyMode, port: number): Promise<void> {
-  const value: chrome.proxy.ProxyConfig = mode === 'direct'
-    ? { mode: 'direct' }
-    : {
-        mode: 'fixed_servers',
-        rules: {
-          singleProxy: { scheme: 'socks5', host: LOCAL_PROXY_HOST, port },
-        },
-      };
+  if (mode === 'system') {
+    await chrome.proxy.settings.clear({ scope: 'regular' });
+    return;
+  }
+  const value: chrome.proxy.ProxyConfig = {
+    mode: 'fixed_servers',
+    rules: {
+      singleProxy: { scheme: 'socks5', host: LOCAL_PROXY_HOST, port },
+    },
+  };
   await chrome.proxy.settings.set({ value, scope: 'regular' });
 }
 
 function isProxyMode(mode: unknown): mode is ProxyMode {
-  return mode === 'direct' || mode === 'socks5';
+  return mode === 'system' || mode === 'socks5';
 }
 
 function isProxyBlockReason(reason: unknown): reason is ProxyBlockReason {
@@ -179,6 +181,10 @@ export async function applyExternalProxyMode(mode: ProxyMode): Promise<ExternalP
   if (status.blockedBy) return { applied: false, blockedBy: status.blockedBy };
   if (status.mode !== mode || status.portToApply !== undefined) {
     await writeProxyMode(mode, status.portToApply ?? status.port);
+    if (mode === 'system') {
+      const after = await readProxyStatus(false);
+      if (after.blockedBy) return { applied: false, blockedBy: after.blockedBy };
+    }
   }
   return { applied: true };
 }

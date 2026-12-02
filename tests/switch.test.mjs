@@ -5,7 +5,7 @@ import { flush } from './helpers.mjs';
 
 let pageId = 0;
 
-async function openSwitch({ search = '?mode=direct', incognito = false, response = { ok: true, applied: true } } = {}) {
+async function openSwitch({ search = '?mode=system', incognito = false, response = { ok: true, applied: true } } = {}) {
   const status = { textContent: '', error: false, classList: { toggle(name, force) { if (name === 'error') status.error = Boolean(force); } } };
   const messages = [];
   const removed = [];
@@ -42,20 +42,28 @@ test('无痕上下文打开外部切换页时直接提示并保留页面', async
   assert.deepEqual(removed, []);
 });
 
-test('无效参数时不发送消息且保留页面', async () => {
-  const { status, messages, removed } = await openSwitch({ search: '?mode=pac' });
-  assert.match(status.textContent, /无效指令/);
-  assert.equal(status.error, true);
-  assert.deepEqual(messages, []);
-  assert.deepEqual(removed, []);
+test('无效参数与旧 direct 参数均不发送消息且保留页面', async () => {
+  for (const search of ['?mode=pac', '?mode=direct']) {
+    const { status, messages, removed } = await openSwitch({ search });
+    assert.match(status.textContent, /无效指令.*\?mode=system/);
+    assert.equal(status.error, true);
+    assert.deepEqual(messages, []);
+    assert.deepEqual(removed, []);
+  }
 });
 
 test('切换成功后自动关闭当前标签', async () => {
-  const { status, messages, removed } = await openSwitch({ search: '?mode=socks5' });
-  assert.equal(status.textContent, '已切换为本机 SOCKS5');
-  assert.equal(status.error, false);
-  assert.equal(messages.length, 1);
-  assert.deepEqual(removed, [42]);
+  const system = await openSwitch({ search: '?mode=system' });
+  assert.equal(system.status.textContent, '已切换为跟随系统');
+  assert.equal(system.status.error, false);
+  assert.equal(system.messages.length, 1);
+  assert.deepEqual(system.removed, [42]);
+
+  const socks = await openSwitch({ search: '?mode=socks5' });
+  assert.equal(socks.status.textContent, '已切换为本机 SOCKS5');
+  assert.equal(socks.status.error, false);
+  assert.equal(socks.messages.length, 1);
+  assert.deepEqual(socks.removed, [42]);
 });
 
 for (const [blockedBy, expected] of [
@@ -64,7 +72,7 @@ for (const [blockedBy, expected] of [
 ]) {
   test(`被拒绝切换时保留页面并显示具体原因（${blockedBy}）`, async () => {
     const { status, removed } = await openSwitch({
-      search: '?mode=direct',
+      search: '?mode=system',
       response: { ok: true, applied: false, blockedBy },
     });
     assert.match(status.textContent, expected);

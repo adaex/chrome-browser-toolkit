@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { archiveGroup, backupGroup, initBackupAllGroups, readBackups } from '../dist/worker/backup.js';
+import {
+  archiveGroup,
+  backupGroup,
+  formatBackupMarkdown,
+  formatBackupUrls,
+  formatBytes,
+  initBackupAllGroups,
+  isClickableBackupUrl,
+  matchesBackupQuery,
+  readBackupEntries,
+  readBackupIndex,
+  readBackups,
+} from '../dist/worker/backup.js';
 import { forgetGroupObject, noteGroupObject } from '../dist/worker/groupCache.js';
 import { createStorage, group, onlyArchive, snapshot } from './helpers.mjs';
 
@@ -666,6 +678,78 @@ test('系统时钟回拨后仍执行启动对账', async () => {
   globalThis.chrome = { storage: { local }, tabGroups: { async query() { return []; } } };
   await initBackupAllGroups([]);
   assert.deepEqual(onlyArchive(local, 1).tabs, snapshot.tabs);
+});
+
+test('备份索引按删除时间倒序排序并统计占用体积，按需读取只反序列化请求键', async t => {
+  const oldKey = 'tabg:a:1:1000:00000000-0000-4000-8000-000000000001';
+  const newKey = 'tabg:a:2:5000:00000000-0000-4000-8000-000000000002';
+  const preEpochKey = 'tabg:a:3:-100:00000000-0000-4000-8000-000000000003';
+  const local = createStorage({
+    'tabg:g:1': snapshot,
+    [oldKey]: { ...snapshot, id: 1, title: '旧归档', deletedAt: '1970-01-01T00:00:01.000Z' },
+    [newKey]: { ...snapshot, id: 2, title: '新归档', deletedAt: '1970-01-01T00:00:05.000Z' },
+    [preEpochKey]: { ...snapshot, id: 3, title: '纪元前', deletedAt: '1969-12-31T23:59:59.900Z' },
+    'tabg:a:bad': { title: '畸形键' },
+    proxyPort: 7890,
+  });
+  globalThis.chrome = { storage: { local } };
+  const reads = t.mock.method(local, 'get').mock;
+
+  const index = await readBackupIndex(false);
+  assert.equal(reads.callCount(), 0);
+  assert.deepEqual(index.activeKeys, ['tabg:g:1']);
+  assert.deepEqual(index.archivedKeys.map(item => item.key), [newKey, oldKey, preEpochKey]);
+  assert.ok(index.bytesInUse > 0);
+  assert.equal(index.rawEntries, undefined);
+
+  const page = await readBackupEntries([newKey]);
+  assert.equal(reads.callCount(), 1);
+  assert.equal(page.length, 1);
+  assert.equal(page[0].snapshot.title, '新归档');
+  assert.equal(page[0].deletedAtMs, 5000);
+});
+
+test('备份搜索、复制格式化、链接协议安全校验与字节格式化', () => {
+  const entry = {
+    key: 'tabg:g:1',
+    kind: 'active',
+    snapshot: {
+      id: 1,
+      title: '工作区',
+      color: 'blue',
+      tabs: [
+        { url: 'https://github.com/org/repo_(test)', title: '代码 [主分支]' },
+        { url: 'chrome://extensions/', title: '' },
+      ],
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  };
+
+  assert.equal(matchesBackupQuery(entry, ''), true);
+  assert.equal(matchesBackupQuery(entry, '工作区 GITHUB'), true);
+  assert.equal(matchesBackupQuery(entry, '主分支 extensions'), true);
+  assert.equal(matchesBackupQuery(entry, '工作区 不存在'), false);
+
+  assert.equal(
+    formatBackupUrls(entry.snapshot),
+    'https://github.com/org/repo_(test)\nchrome://extensions/',
+  );
+  assert.equal(
+    formatBackupMarkdown(entry.snapshot),
+    '## 工作区\n- [代码 \\[主分支\\]](https://github.com/org/repo_%28test%29)\n- [chrome://extensions/](chrome://extensions/)',
+  );
+
+  assert.equal(isClickableBackupUrl('https://example.com/a'), true);
+  assert.equal(isClickableBackupUrl('http://127.0.0.1:8080/'), true);
+  assert.equal(isClickableBackupUrl('javascript:alert(1)'), false);
+  assert.equal(isClickableBackupUrl('chrome://settings'), false);
+  assert.equal(isClickableBackupUrl('data:text/html,hi'), false);
+  assert.equal(isClickableBackupUrl('not a url'), false);
+
+  assert.equal(formatBytes(512), '512 B');
+  assert.equal(formatBytes(1536), '1.5 KB');
+  assert.equal(formatBytes(150 * 1024), '150 KB');
+  assert.equal(formatBytes(2 * 1024 * 1024), '2.00 MB');
 });
 
 for (const hasGetKeys of [true, false]) {

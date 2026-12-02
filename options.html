@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
     <title>Browser Toolkit</title>
     <link rel="stylesheet" href="ui.css" />
     <style>
@@ -27,6 +27,7 @@
 
       h1,
       h2,
+      h3,
       p {
         margin-top: 0;
       }
@@ -58,7 +59,7 @@
         border: 1px solid var(--border);
         border-radius: 15px;
         background: var(--surface);
-        box-shadow: 0 2px 8px rgb(31 45 61 / 3%);
+        box-shadow: var(--card-shadow);
         scroll-margin-top: 20px;
       }
 
@@ -89,18 +90,19 @@
         font-size: 12px;
       }
 
-      .field input {
+      .field input,
+      .backup-search {
         width: 100%;
         min-height: 38px;
         padding: 8px 11px;
-        border: 1px solid #cfd8e3;
+        border: 1px solid var(--border-strong);
         border-radius: 9px;
         background: var(--surface);
         color: var(--text);
       }
 
       .field input:disabled {
-        background: #f3f5f8;
+        background: var(--input-disabled-bg);
         color: var(--muted);
       }
 
@@ -147,7 +149,7 @@
         flex: none;
         margin: 0;
         border-radius: 20px;
-        background: #bdc7d3;
+        background: var(--switch-off);
         cursor: pointer;
         appearance: none;
         transition: background 120ms ease;
@@ -164,8 +166,8 @@
         width: 16px;
         height: 16px;
         border-radius: 50%;
-        background: #ffffff;
-        box-shadow: 0 1px 3px rgb(0 0 0 / 20%);
+        background: var(--switch-thumb);
+        box-shadow: 0 1px 3px rgb(0 0 0 / 24%);
         content: "";
         transition: transform 120ms ease;
       }
@@ -180,11 +182,191 @@
 
       .backup-actions {
         display: flex;
+        flex: none;
         gap: 8px;
       }
 
-      details {
+      .backup-toolbar {
+        margin-top: 14px;
+      }
+
+      .backup-search {
+        min-height: 36px;
+        font-size: 13px;
+      }
+
+      .backup-list {
+        display: grid;
+        gap: 18px;
+        margin-top: 14px;
+      }
+
+      .backup-section {
+        display: grid;
+        gap: 8px;
+      }
+
+      .backup-section-title {
+        margin: 0;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 600;
+      }
+
+      .backup-group {
+        margin: 0;
+        border: 1px solid var(--border);
+        border-radius: 11px;
+        background: var(--surface-subtle);
+        overflow: hidden;
+      }
+
+      .backup-group > summary {
+        display: flex;
+        width: 100%;
+        align-items: center;
+        gap: 10px;
+        padding: 11px 13px;
+        color: var(--text);
+        font-size: 13px;
+        list-style: none;
+      }
+
+      .backup-group > summary::-webkit-details-marker {
+        display: none;
+      }
+
+      .backup-group > summary::after {
+        flex: none;
+        color: var(--muted);
+        font-size: 11px;
+        content: "▸";
+        transition: transform 120ms ease;
+      }
+
+      .backup-group[open] > summary::after {
+        transform: rotate(90deg);
+      }
+
+      .backup-group > summary:hover {
+        background: var(--surface-hover);
+      }
+
+      .group-dot {
+        width: 10px;
+        height: 10px;
+        flex: none;
+        border-radius: 50%;
+        background: var(--muted);
+      }
+
+      .group-dot[data-color="grey"] { background: #80868b; }
+      .group-dot[data-color="blue"] { background: #1a73e8; }
+      .group-dot[data-color="red"] { background: #d93025; }
+      .group-dot[data-color="yellow"] { background: #f29900; }
+      .group-dot[data-color="green"] { background: #188038; }
+      .group-dot[data-color="pink"] { background: #d01884; }
+      .group-dot[data-color="purple"] { background: #9334e6; }
+      .group-dot[data-color="cyan"] { background: #007b83; }
+      .group-dot[data-color="orange"] { background: #e8710a; }
+
+      @media (prefers-color-scheme: dark) {
+        .group-dot[data-color="blue"] { background: #8ab4f8; }
+        .group-dot[data-color="red"] { background: #f28b82; }
+        .group-dot[data-color="yellow"] { background: #fdd663; }
+        .group-dot[data-color="green"] { background: #81c995; }
+        .group-dot[data-color="pink"] { background: #ff8bcb; }
+        .group-dot[data-color="purple"] { background: #c58af9; }
+        .group-dot[data-color="cyan"] { background: #78d9ec; }
+        .group-dot[data-color="orange"] { background: #fcad70; }
+      }
+
+      .group-title {
+        min-width: 0;
+        overflow: hidden;
+        font-weight: 600;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .group-title.untitled {
+        color: var(--muted);
+        font-weight: 500;
+      }
+
+      .group-meta {
+        margin-left: auto;
+        flex: none;
+        color: var(--muted);
+        font-size: 12px;
+        white-space: nowrap;
+      }
+
+      .backup-group-body {
+        padding: 0 13px 12px;
+        border-top: 1px solid var(--border);
+        background: var(--surface);
+      }
+
+      .backup-group-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 10px 0 8px;
+      }
+
+      .backup-tabs {
+        display: grid;
+        gap: 4px;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+
+      .backup-tab {
+        display: grid;
+        gap: 1px;
+        padding: 6px 8px;
+        border-radius: 7px;
+      }
+
+      .backup-tab:hover {
+        background: var(--surface-hover);
+      }
+
+      .backup-tab-link,
+      .backup-tab-text {
+        overflow: hidden;
+        font-size: 13px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .backup-tab-link:hover {
+        color: var(--accent);
+        text-decoration: underline;
+      }
+
+      .backup-tab-url {
+        overflow: hidden;
+        color: var(--muted);
+        font-size: 11px;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .backup-empty {
+        margin: 0;
+        color: var(--muted);
+        font-size: 13px;
+      }
+
+      .backup-more {
         margin-top: 12px;
+      }
+
+      details {
+        margin-top: 14px;
       }
 
       summary {
@@ -202,7 +384,7 @@
         overflow: auto;
         border: 1px solid var(--border);
         border-radius: 10px;
-        background: #f7f9fb;
+        background: var(--surface-subtle);
         font: 12px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
@@ -211,6 +393,10 @@
       @media (max-width: 620px) {
         .options-shell {
           padding: 24px 16px 36px;
+        }
+
+        .section-heading {
+          flex-wrap: wrap;
         }
 
         .proxy-form {
@@ -280,7 +466,7 @@
         <div class="section-heading">
           <div>
             <h2>标签组备份</h2>
-            <p class="section-description">备份仅保存在本机，可根据 JSON 手动重开页面并重建标签组</p>
+            <p class="section-description">备份仅保存在本机，可按组查看、搜索和复制链接，也可导出完整 JSON</p>
           </div>
           <div class="backup-actions">
             <button id="refresh" class="button" type="button">刷新</button>
@@ -289,8 +475,23 @@
         </div>
         <p id="backup-status" class="status" role="status" aria-live="polite"></p>
         <p id="export-status" class="status" role="status" aria-live="polite" hidden></p>
+        <div id="backup-toolbar" class="backup-toolbar">
+          <input
+            id="backup-search"
+            class="backup-search"
+            type="search"
+            placeholder="搜索组名、标签标题或网址…"
+            aria-label="搜索标签组备份"
+            autocomplete="off"
+          />
+        </div>
+        <p id="backup-search-status" class="status" role="status" aria-live="polite" hidden></p>
+        <div id="backup-list" class="backup-list"></div>
+        <div class="backup-more">
+          <button id="backup-load-more" class="button small" type="button" hidden>加载更多归档</button>
+        </div>
         <details id="backup-details">
-          <summary>查看备份 JSON</summary>
+          <summary>查看原始 JSON</summary>
           <pre id="backup-output"></pre>
         </details>
       </section>

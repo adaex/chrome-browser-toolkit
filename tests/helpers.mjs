@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 
+const nativeStringify = JSON.stringify;
+
 export const localSocks = (port = 7890) => ({
   mode: 'fixed_servers',
   rules: {
@@ -45,6 +47,14 @@ export function createStorage(initial = {}, { failSet = () => false } = {}) {
     removals,
     async getKeys() {
       return Object.keys(data);
+    },
+    async getBytesInUse(keys) {
+      const list = keys == null ? Object.keys(data) : typeof keys === 'string' ? [keys] : keys;
+      let total = 0;
+      for (const key of list) {
+        if (key in data) total += Buffer.byteLength(key) + Buffer.byteLength(nativeStringify(data[key]));
+      }
+      return total;
     },
     async get(keys) {
       const list = keys == null ? Object.keys(data) : typeof keys === 'string' ? [keys] : keys;
@@ -95,8 +105,9 @@ export function createProxyIndicatorMock() {
       settings: {
         onChange: { addListener() {} },
         async get() {
-          return proxyResult({ mode: 'direct' });
+          return { value: { mode: 'system' }, levelOfControl: 'controllable_by_this_extension' };
         },
+        async clear() {},
       },
     },
   };

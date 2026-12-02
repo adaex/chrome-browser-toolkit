@@ -11,18 +11,39 @@ import { effectiveUrl } from './tabs.js';
 // 类型定义
 type TabGroup = chrome.tabGroups.TabGroup;
 
-interface TabSnapshot {
+export interface TabSnapshot {
   url: string;
   title: string;
 }
 
-interface GroupSnapshot {
+export interface GroupSnapshot {
   id: number;
   title: string;
   color: string;
   tabs: TabSnapshot[];
   updatedAt: string;
   deletedAt?: string;
+}
+
+export interface BackupArchiveRef {
+  key: string;
+  deletedAtMs: number;
+}
+
+export interface BackupEntry {
+  key: string;
+  kind: 'active' | 'archived';
+  snapshot: GroupSnapshot;
+  deletedAtMs?: number;
+}
+
+export interface BackupIndex {
+  activeKeys: string[];
+  archivedKeys: BackupArchiveRef[];
+  legacy: number;
+  bytesInUse?: number;
+  rawEntries?: Record<string, unknown>;
+  preloaded?: Record<string, unknown>;
 }
 
 // v2 存储布局：拆 key，单次备份只写一个小组快照，不再全量重写
@@ -53,12 +74,16 @@ function activeIdOf(key: string): number | undefined {
   return prefixedIdOf(key, ACTIVE_PREFIX);
 }
 
-function archiveIdOf(key: string): number | undefined {
+function parseArchiveKey(key: string): { id: number; deletedAtMs: number } | undefined {
   const match = /^tabg:a:(0|[1-9]\d*):(-?(?:0|[1-9]\d*)):[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.exec(key);
   if (!match) return;
   const id = Number(match[1]);
   const deletedAtMs = Number(match[2]);
-  if (Number.isSafeInteger(id) && Number.isSafeInteger(deletedAtMs)) return id;
+  if (Number.isSafeInteger(id) && Number.isSafeInteger(deletedAtMs)) return { id, deletedAtMs };
+}
+
+function archiveIdOf(key: string): number | undefined {
+  return parseArchiveKey(key)?.id;
 }
 
 function pendingArchiveIdOf(key: string): number | undefined {
@@ -84,6 +109,129 @@ export async function readBackups(includeEntries: boolean) {
     else if (result.entries && !key.startsWith(ACTIVE_PREFIX) && !key.startsWith(ARCHIVE_PREFIX)) delete result.entries[key];
   }
   return result;
+}
+
+export async function readBackupIndex(includeRawEntries = false): Promise<BackupIndex> {
+  const storage = chrome.storage.local;
+  const needFullRecord = includeRawEntries || typeof storage.getKeys !== 'function';
+  const stored = needFullRecord ? await storage.get(null) : undefined;
+  const keys = stored ? Object.keys(stored) : await storage.getKeys();
+
+  const activeKeys: string[] = [];
+  const archivedKeys: BackupArchiveRef[] = [];
+  const backupKeys: string[] = [];
+  let legacy = 0;
+
+  for (const key of keys) {
+    if (activeIdOf(key) !== undefined) {
+      activeKeys.push(key);
+      backupKeys.push(key);
+      continue;
+    }
+    const archive = parseArchiveKey(key);
+    if (archive) {
+      archivedKeys.push({ key, deletedAtMs: archive.deletedAtMs });
+      backupKeys.push(key);
+      continue;
+    }
+    if (key === LEGACY_KEY) {
+      legacy++;
+      backupKeys.push(key);
+      continue;
+    }
+    if (key.startsWith(ACTIVE_PREFIX) || key.startsWith(ARCHIVE_PREFIX)) {
+      backupKeys.push(key);
+    } else if (stored) {
+      delete stored[key];
+    }
+  }
+
+  archivedKeys.sort((a, b) => (b.deletedAtMs - a.deletedAtMs) || (a.key < b.key ? 1 : a.key > b.key ? -1 : 0));
+
+  let bytesInUse: number | undefined;
+  if (typeof storage.getBytesInUse === 'function') {
+    try {
+      bytesInUse = backupKeys.length ? await storage.getBytesInUse(backupKeys) : 0;
+    } catch {
+      bytesInUse = undefined;
+    }
+  }
+
+  return {
+    activeKeys,
+    archivedKeys,
+    legacy,
+    bytesInUse,
+    rawEntries: includeRawEntries ? stored : undefined,
+    preloaded: stored,
+  };
+}
+
+export async function readBackupEntries(
+  keys: string[],
+  preloaded?: Record<string, unknown>,
+): Promise<BackupEntry[]> {
+  if (!keys.length) return [];
+  const record: Record<string, unknown> = preloaded ?? await chrome.storage.local.get(keys);
+  const entries: BackupEntry[] = [];
+  for (const key of keys) {
+    const activeId = activeIdOf(key);
+    if (activeId !== undefined) {
+      const snapshot = sanitizeSnapshot(record[key], activeId);
+      if (snapshot) entries.push({ key, kind: 'active', snapshot });
+      continue;
+    }
+    const archive = parseArchiveKey(key);
+    if (archive) {
+      const snapshot = sanitizeSnapshot(record[key], archive.id);
+      if (snapshot) entries.push({ key, kind: 'archived', snapshot, deletedAtMs: archive.deletedAtMs });
+    }
+  }
+  return entries;
+}
+
+export function matchesBackupQuery(entry: BackupEntry, query: string): boolean {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return true;
+  const haystack = [
+    entry.snapshot.title,
+    ...entry.snapshot.tabs.flatMap(tab => [tab.title, tab.url]),
+  ].join('\n').toLowerCase();
+  return tokens.every(token => haystack.includes(token));
+}
+
+export function isClickableBackupUrl(url: string): boolean {
+  try {
+    const { protocol } = new URL(url);
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function formatBackupUrls(snapshot: GroupSnapshot): string {
+  return snapshot.tabs.map(tab => tab.url).join('\n');
+}
+
+export function formatBackupMarkdown(snapshot: GroupSnapshot): string {
+  const title = snapshot.title.trim() || '未命名标签组';
+  const lines = snapshot.tabs.map(tab => {
+    const label = (tab.title.trim() || tab.url)
+      .replace(/\s+/g, ' ')
+      .replace(/[\\[\]]/g, '\\$&');
+    const href = tab.url.replace(/\s/g, encodeURIComponent).replace(/\(/g, '%28').replace(/\)/g, '%29');
+    return `- [${label}](${href})`;
+  });
+  return [`## ${title}`, ...lines].join('\n');
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) {
+    const kb = bytes / 1024;
+    return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 async function readLastInitAt(): Promise<number> {

@@ -15,8 +15,8 @@ async function run() {
   }
 
   const mode = new URLSearchParams(location.search).get('mode');
-  if (mode !== 'direct' && mode !== 'socks5') {
-    showStatus(statusText, '无效指令：请使用 ?mode=direct 或 ?mode=socks5', true);
+  if (mode !== 'system' && mode !== 'socks5') {
+    showStatus(statusText, '无效指令：请使用 ?mode=system 或 ?mode=socks5', true);
     return;
   }
 
