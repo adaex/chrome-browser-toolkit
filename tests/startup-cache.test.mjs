@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { formerGroupOf } from '../dist/worker/groupCache.js';
-import { createEventRegistry, createProxyIndicatorMock, createStorage, flush } from './helpers.mjs';
+import { createEventRegistry, createProxyIndicatorMock, createStorage, flush, resetWorkerState } from './helpers.mjs';
 
 async function pauseInitialQuery(name, latestTabs = []) {
+  resetWorkerState();
   const { listeners, tabEvents, groupEvents } = createEventRegistry();
   const counts = { tabs: 0, groups: 0 };
   let resolveInitial;

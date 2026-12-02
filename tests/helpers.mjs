@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 
+import { resetBackupStateForTests } from '../dist/worker/backup.js';
+import { resetGroupCacheForTests } from '../dist/worker/groupCache.js';
+import { resetProxyIndicatorForTests } from '../dist/worker/proxy.js';
+
 const nativeStringify = JSON.stringify;
+
+export function resetWorkerState() {
+  resetGroupCacheForTests();
+  resetBackupStateForTests();
+  resetProxyIndicatorForTests();
+}
 
 export const localSocks = (port = 7890) => ({
   mode: 'fixed_servers',

@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { queue } from '../dist/worker/queue.js';
-import { createEventRegistry, createProxyIndicatorMock, createStorage, flush, group, onlyArchive, snapshot } from './helpers.mjs';
+import { createEventRegistry, createProxyIndicatorMock, createStorage, flush, group, onlyArchive, resetWorkerState, snapshot } from './helpers.mjs';
 
 const drain = () => new Promise(resolve => queue.run(async () => resolve()));
 
 test('启动标签查询失败时中止对账并保留旧快照', async () => {
+  resetWorkerState();
   const { tabEvents, groupEvents } = createEventRegistry();
   const local = createStorage({ 'tabg:g:1': snapshot });
   let groupQueries = 0;
@@ -41,6 +42,7 @@ test('启动标签查询失败时中止对账并保留旧快照', async () => {
 });
 
 test('启动标签查询失败后，后续归属 miss 会重建缓存并恢复备份', async t => {
+  resetWorkerState();
   const { listeners, tabEvents, groupEvents } = createEventRegistry();
   const local = createStorage({
     'tabg:meta': { lastInitAt: Date.now() },
@@ -93,6 +95,7 @@ test('启动标签查询失败后，后续归属 miss 会重建缓存并恢复�
 });
 
 test('恢复对账排队等待期间删除并复用组 ID 时，旧快照先归档且新组正常落盘', async t => {
+  resetWorkerState();
   const { listeners, tabEvents, groupEvents } = createEventRegistry();
   const oldSnapshot = { ...snapshot, id: 3, title: '旧组三' };
   const local = createStorage({

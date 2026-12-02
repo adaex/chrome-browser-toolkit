@@ -119,9 +119,12 @@ export async function loadProxyPort(): Promise<number> {
   return parseProxyPort(await chrome.storage.local.get(PROXY_PORT_KEY));
 }
 
-async function writeProxyMode(mode: ProxyMode, port: number): Promise<void> {
+async function writeProxyMode(mode: ProxyMode, port: number): Promise<ProxyBlockReason | undefined> {
   if (mode === 'system') {
     await chrome.proxy.settings.clear({ scope: 'regular' });
+    const after = await readProxyStatus(false);
+    if (after.blockedBy) return after.blockedBy;
+    if (after.mode !== 'system') throw new Error('Proxy did not revert to system');
     return;
   }
   const value: chrome.proxy.ProxyConfig = {
@@ -180,11 +183,8 @@ export async function applyExternalProxyMode(mode: ProxyMode): Promise<ExternalP
   const status = await readProxyStatus(mode === 'socks5');
   if (status.blockedBy) return { applied: false, blockedBy: status.blockedBy };
   if (status.mode !== mode || status.portToApply !== undefined) {
-    await writeProxyMode(mode, status.portToApply ?? status.port);
-    if (mode === 'system') {
-      const after = await readProxyStatus(false);
-      if (after.blockedBy) return { applied: false, blockedBy: after.blockedBy };
-    }
+    const blockedBy = await writeProxyMode(mode, status.portToApply ?? status.port);
+    if (blockedBy) return { applied: false, blockedBy };
   }
   return { applied: true };
 }
@@ -250,6 +250,11 @@ export async function readProxyStatus(includeConfiguredPort = true): Promise<Pro
 
 let indicatorSyncVersion = 0;
 let indicatorWriteTail = Promise.resolve();
+
+export function resetProxyIndicatorForTests() {
+  indicatorSyncVersion = 0;
+  indicatorWriteTail = Promise.resolve();
+}
 
 export async function syncProxyIndicator(): Promise<void> {
   const syncVersion = ++indicatorSyncVersion;

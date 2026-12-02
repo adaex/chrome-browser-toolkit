@@ -63,9 +63,10 @@ let trackingDepth = 0;
 
 export function beginGroupObjectTracking() {
   if (trackingDepth++ === 0) changesDuringInit = new Map();
+  const changes = changesDuringInit;
   let ended = false;
   return () => {
-    if (ended) return;
+    if (ended || changes !== changesDuringInit) return;
     ended = true;
     if (--trackingDepth === 0) changesDuringInit = undefined;
   };
@@ -108,4 +109,14 @@ export function forgetGroupObject(groupId: number) {
 
 export function resolveGroupObject(groupId: number) {
   return groupObjectCache.get(groupId);
+}
+
+export function resetGroupCacheForTests() {
+  tabGroupCache.clear();
+  changedTabs.clear();
+  rebuilding = false;
+  coldMiss = false;
+  groupObjectCache.clear();
+  changesDuringInit = undefined;
+  trackingDepth = 0;
 }

@@ -197,12 +197,15 @@
 
       .backup-list {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: 18px;
         margin-top: 14px;
       }
 
       .backup-section {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        min-width: 0;
         gap: 8px;
       }
 
@@ -317,6 +320,7 @@
 
       .backup-tabs {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
         gap: 4px;
         margin: 0;
         padding: 0;
@@ -325,6 +329,8 @@
 
       .backup-tab {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        min-width: 0;
         gap: 1px;
         padding: 6px 8px;
         border-radius: 7px;

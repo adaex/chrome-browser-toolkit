@@ -103,7 +103,8 @@ yarn dev
 ├── switch.ts              # 外部代理指令校验、切换与自动关页
 ├── ui.ts                  # 页面共用的状态展示
 ├── options.html           # 功能设置与备份查看页
-├── options.ts             # 设置页逻辑
+├── options.ts             # 设置页代理端口与功能开关逻辑
+├── options-backups.ts     # 设置页标签组备份浏览、搜索、复制与导出
 ├── ui.css                 # 弹窗与设置页共用的样式（跟随系统浅色／暗色模式）
 ├── icon/                  # 品牌图标与当前代理状态图标
 ├── design/icon-states/    # 可替换的代理图标候选，不进入发布包
@@ -114,7 +115,8 @@ yarn dev
     ├── queue.ts           # 串行队列实现
     ├── proxy.ts           # 代理设置、状态读取与工具栏图标
     ├── tabs.ts            # 标签页管理（重复检测、全屏窗口）
-    ├── backup.ts          # 标签组本地备份（storage.local，会话标记在 storage.session）
+    ├── backup-store.ts    # 备份键解析、只读查询、搜索匹配与复制格式化
+    ├── backup.ts          # 标签组后台写入、归档与启动对账
     ├── settings.ts        # 功能开关读写
     ├── groupCache.ts      # 标签与组对象缓存
     └── index.ts           # 入口文件、事件监听器

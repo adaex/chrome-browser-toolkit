@@ -180,6 +180,16 @@ test('外部切换跳过相同模式，可控端口不一致时应用新端口�
   });
   assert.deepEqual(await applyExternalProxyMode('system'), { applied: true });
   assert.deepEqual(fromDirect.clears, [{ scope: 'regular' }]);
+
+  // 清除本扩展配置后底层仍停留在非系统模式（如命令行 --no-proxy-server）时，不能误报切换成功
+  const cliDirect = installChrome({
+    value: { mode: 'direct' },
+    levelOfControl: 'controllable_by_this_extension',
+    afterClear: { value: { mode: 'direct' }, levelOfControl: 'controllable_by_this_extension' },
+  });
+  await assert.rejects(applyExternalProxyMode('system'), /did not revert to system/);
+  await assert.rejects(applyProxyWrite({ operation: 'setMode', mode: 'system' }), /did not revert to system/);
+  assert.equal(cliDirect.clears.length, 2);
 });
 
 test('代理状态读取 Chrome 实际配置、受策略限制与缺省端口', async () => {

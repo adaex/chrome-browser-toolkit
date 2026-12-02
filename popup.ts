@@ -57,7 +57,7 @@ async function refresh(errorMessage?: string) {
     const status = await readProxyStatus();
     if (version !== refreshVersion) return;
     render(status);
-    if (errorMessage) showStatus(statusText, errorMessage, true);
+    if (errorMessage && !status.blockedBy) showStatus(statusText, errorMessage, true);
   } catch (error) {
     if (version !== refreshVersion) return;
     setProxyStatusIcon(statusIcon, null);
@@ -78,26 +78,29 @@ async function refresh(errorMessage?: string) {
   }
 }
 
-for (const input of modeInputs) {
-  input.addEventListener('click', async () => {
-    if (!input.checked || busy || blocked) return;
-    const mode: ProxyMode = input.value === 'socks5' ? 'socks5' : 'system';
-    if (currentStatus?.mode === mode && currentStatus.portToApply === undefined) return;
-    busy = true;
-    updateDisabled();
-    showStatus(statusText, '正在切换…');
+async function handleModeSelect(input: HTMLInputElement) {
+  if (!input.checked || busy || blocked) return;
+  const mode: ProxyMode = input.value === 'socks5' ? 'socks5' : 'system';
+  if (currentStatus?.mode === mode && currentStatus.portToApply === undefined) return;
+  busy = true;
+  updateDisabled();
+  showStatus(statusText, '正在切换…');
 
-    try {
-      await setProxyMode(mode);
-      await refresh();
-    } catch (error) {
-      console.error(error);
-      await refresh('切换失败，请重试');
-    } finally {
-      busy = false;
-      updateDisabled();
-    }
-  });
+  try {
+    await setProxyMode(mode);
+    await refresh();
+  } catch (error) {
+    console.error(error);
+    await refresh('切换失败，请重试');
+  } finally {
+    busy = false;
+    updateDisabled();
+  }
+}
+
+for (const input of modeInputs) {
+  input.addEventListener('click', () => void handleModeSelect(input));
+  input.addEventListener('change', () => void handleModeSelect(input));
 }
 
 if (chrome.extension.inIncognitoContext) {

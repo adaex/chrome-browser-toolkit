@@ -3,7 +3,7 @@ import { resolveObjectURL } from 'node:buffer';
 import test from 'node:test';
 
 import { loadFeatureSettings } from '../dist/worker/settings.js';
-import { createImage, createProxyIndicatorMock, createStorage, flush } from './helpers.mjs';
+import { createImage, createProxyIndicatorMock, createStorage, flush, waitFor } from './helpers.mjs';
 
 const nativeSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (...args) => {
@@ -255,54 +255,74 @@ test('没有独立布尔值时沿用旧值，仅显式 false 关闭，读取不�
   assert.deepEqual(local.writes, []);
 });
 
-test('刷新期间展开原始 JSON 预览，旧刷新先返回也要等预览读完才能刷新', async t => {
+test('展开原始 JSON 预览独立读取，不重建卡片列表也不折回已展开组，收起后迟到结果不回写', async t => {
   const archiveKey = archiveKeyOf(1, 100);
   const local = createStorage({ [archiveKey]: makeSnapshot(1, '归档') });
   const { element } = await openOptions(local);
-  let finishListing, finishPreview;
-  t.mock.method(local, 'getKeys', () => new Promise(resolve => { finishListing = resolve; }));
-  const reads = t.mock.method(local, 'get').mock;
-  reads.mockImplementationOnce(() => new Promise(resolve => { finishPreview = resolve; }));
 
-  const refresh = element('#refresh');
-  refresh.click();
-  toggleDetails(element('#backup-details'), true);
-  finishListing(Object.keys(local.data));
-  await flush();
-  assert.match(element('#backup-status').textContent, /正在读取/);
-  assert.equal(refresh.disabled, true);
-  refresh.click();
-  assert.equal(reads.callCount(), 1);
+  const [card] = findAll(element('#backup-list'), node => node.className === 'backup-group');
+  toggleDetails(card, true);
+  assert.equal(card.open, true);
 
+  const enumerate = t.mock.method(local, 'getKeys').mock;
+  let finishPreview;
+  t.mock.method(local, 'get', () => new Promise(resolve => { finishPreview = resolve; }));
+
+  const details = element('#backup-details');
+  toggleDetails(details, true);
+  assert.equal(enumerate.callCount(), 0);
+  assert.match(element('#backup-output').textContent, /正在读取/);
+
+  // 卡片实例与展开状态完全不受预览读取影响
+  const [sameCard] = findAll(element('#backup-list'), node => node.className === 'backup-group');
+  assert.equal(sameCard, card);
+  assert.equal(sameCard.open, true);
+
+  // 读取未完成时用户收起预览，随后返回的旧结果不能回写
+  toggleDetails(details, false);
+  assert.equal(element('#backup-output').textContent, '');
   finishPreview({ ...local.data });
   await flush();
-  assert.equal(refresh.disabled, false);
+  assert.equal(element('#backup-output').textContent, '');
+
+  // 重新展开并成功读取，列表仍不重建
+  t.mock.restoreAll();
+  toggleDetails(details, true);
+  await flush();
   assert.deepEqual(JSON.parse(element('#backup-output').textContent), local.data);
+  assert.equal(findAll(element('#backup-list'), node => node.className === 'backup-group')[0], card);
 });
 
-test('预览已展开时连点刷新只读一次，读取失败后可以重试', async t => {
+test('预览已展开时连点刷新只执行一次，读取失败后可以重试', async t => {
   const archiveKey = archiveKeyOf(1, 100);
   const local = createStorage({ [archiveKey]: makeSnapshot(1, '归档') });
   const { element } = await openOptions(local);
   toggleDetails(element('#backup-details'), true);
   await flush();
 
-  let rejectRead;
+  let rejectKeys, rejectRaw;
+  const enumerate = t.mock.method(local, 'getKeys').mock;
+  enumerate.mockImplementationOnce(() => new Promise((_, reject) => { rejectKeys = reject; }));
   const reads = t.mock.method(local, 'get').mock;
-  reads.mockImplementationOnce(() => new Promise((_, reject) => { rejectRead = reject; }));
+  reads.mockImplementationOnce(() => new Promise((_, reject) => { rejectRaw = reject; }));
   t.mock.method(console, 'error', () => {});
+
   const refresh = element('#refresh');
   for (let i = 0; i < 4; i++) refresh.click();
+  assert.equal(enumerate.callCount(), 1);
   assert.equal(reads.callCount(), 1);
   assert.equal(refresh.disabled, true);
 
-  rejectRead(new Error('模拟读取失败'));
+  rejectKeys(new Error('模拟索引读取失败'));
+  rejectRaw(new Error('模拟原始读取失败'));
   await flush();
   assert.match(element('#backup-status').textContent, /读取备份失败/);
+  assert.match(element('#backup-output').textContent, /读取原始 JSON 失败/);
   assert.equal(refresh.disabled, false);
+
   refresh.click();
   await flush();
-  assert.equal(reads.callCount(), 2);
+  assert.equal(enumerate.callCount(), 2);
   assert.equal(refresh.disabled, false);
   assert.deepEqual(JSON.parse(element('#backup-output').textContent), local.data);
 });
@@ -462,6 +482,10 @@ test('备份列表按删除时间倒序分页读取，点击加载更多拉取�
   assert.deepEqual(initialTitles.slice(0, 4), ['存活新', '存活旧', '归档-25', '归档-24']);
   assert.equal(initialTitles.at(-1), '归档-6');
 
+  // 翻页前展开首张归档卡片，验证增量追加不会重建已有卡片也不折回展开态
+  const firstArchiveCard = findAll(element('#backup-list'), node => node.className === 'backup-group')[2];
+  toggleDetails(firstArchiveCard, true);
+
   const loadMore = element('#backup-load-more');
   assert.equal(loadMore.hidden, false);
   assert.match(loadMore.textContent, /剩余 5 条/);
@@ -480,9 +504,12 @@ test('备份列表按删除时间倒序分页读取，点击加载更多拉取�
   assert.equal(element('#backup-search-status').hidden, true);
   assert.equal(titles().length, 27);
   assert.equal(titles().at(-1), '归档-1');
+  const cardsAfterLoad = findAll(element('#backup-list'), node => node.className === 'backup-group');
+  assert.equal(cardsAfterLoad[2], firstArchiveCard);
+  assert.equal(firstArchiveCard.open, true);
 });
 
-test('备份搜索按需拉取剩余历史归档，支持多词过滤、安全链接渲染与一键复制', async () => {
+test('折叠卡片按需懒挂载，展开后渲染安全链接并支持复制，搜索防抖且按需拉取剩余归档', async t => {
   const initial = {
     'tabg:g:1': makeSnapshot(1, '常用工具', {
       tabs: [
@@ -501,15 +528,27 @@ test('备份搜索按需拉取剩余历史归档，支持多词过滤、安全�
   const local = createStorage(initial);
   const { element, copied } = await openOptions(local);
 
+  // 未展开前不挂载卡片主体与链接 DOM
+  assert.equal(findAll(element('#backup-list'), node => node.className === 'backup-group-body').length, 0);
+  assert.equal(findAll(element('#backup-list'), node => node.tagName === 'A').length, 0);
+
+  // 展开「常用工具」卡片后才挂载主体，重复开关不重复挂载
+  const [firstCard] = findAll(element('#backup-list'), node => node.className === 'backup-group');
+  toggleDetails(firstCard, true);
+  assert.equal(findAll(firstCard, node => node.className === 'backup-group-body').length, 1);
+  toggleDetails(firstCard, false);
+  toggleDetails(firstCard, true);
+  assert.equal(findAll(firstCard, node => node.className === 'backup-group-body').length, 1);
+
   // 校验安全链接：只有 https 渲染为 <a>，javascript: 和 chrome:// 渲染为普通文本
-  const links = findAll(element('#backup-list'), node => node.tagName === 'A');
+  const links = findAll(firstCard, node => node.tagName === 'A');
   assert.equal(links.some(link => link.href === 'https://example.com/docs'), true);
   assert.equal(links.some(link => link.href.startsWith('javascript:') || link.href.startsWith('chrome:')), false);
-  const nonLinkTexts = findAll(element('#backup-list'), node => node.className === 'backup-tab-text').map(n => n.textContent);
+  const nonLinkTexts = findAll(firstCard, node => node.className === 'backup-tab-text').map(n => n.textContent);
   assert.deepEqual(nonLinkTexts, ['危险协议', '浏览器设置']);
 
   // 测试复制全部网址和复制 Markdown
-  const buttons = findAll(element('#backup-list'), node => node.tagName === 'BUTTON');
+  const buttons = findAll(firstCard, node => node.tagName === 'BUTTON');
   buttons[0].click();
   buttons[1].click();
   await flush();
@@ -517,28 +556,64 @@ test('备份搜索按需拉取剩余历史归档，支持多词过滤、安全�
   assert.match(copied[1], /^## 常用工具\n- \[开发文档\]\(https:\/\/example\.com\/docs\)/);
   assert.equal(buttons[0].textContent, '已复制');
 
-  // 搜索落在第 22 条（首屏未加载的旧归档），自动拉取并命中
+  // 搜索防抖：连续输入期间不立刻拉取存储，停顿后拉取剩余旧归档并命中第 22 条
+  const reads = t.mock.method(local, 'get').mock;
   const search = element('#backup-search');
+  search.value = 'alpha';
+  search.dispatchEvent(new Event('input'));
+  assert.equal(reads.callCount(), 0);
   search.value = 'alpha beta';
   search.dispatchEvent(new Event('input'));
-  await flush();
+  assert.equal(reads.callCount(), 0);
+
+  await waitFor(() => element('#backup-search-status').textContent.includes('0 份存活组、1 条历史归档'));
+  assert.equal(reads.callCount(), 1);
   const matchedTitles = findAll(element('#backup-list'), node => node.className.includes('group-title')).map(n => n.textContent);
   assert.deepEqual(matchedTitles, ['历史项目 Alpha']);
-  assert.match(element('#backup-search-status').textContent, /0 份存活组、1 条历史归档/);
   assert.equal(element('#backup-load-more').hidden, true);
 
   // 无匹配提示
   search.value = '完全不存在的关键字';
   search.dispatchEvent(new Event('input'));
-  await flush();
+  await waitFor(() => findAll(element('#backup-list'), node => node.className === 'backup-empty').length > 0);
   assert.match(findAll(element('#backup-list'), node => node.className === 'backup-empty')[0].textContent, /没有找到/);
 
-  // 清空搜索恢复列表
+  // 清空搜索立即恢复列表，不等待防抖
   search.value = '';
   search.dispatchEvent(new Event('input'));
-  await flush();
   assert.equal(element('#backup-search-status').hidden, true);
   assert.equal(findAll(element('#backup-list'), node => node.className.includes('group-title')).length, 23);
+});
+
+test('搜索命中大量归档时分批渲染，点击显示更多增量追加且保留已展开卡片', async () => {
+  const initial = {};
+  for (let i = 1; i <= 25; i++) {
+    initial[archiveKeyOf(i, i * 1000, i)] = makeSnapshot(i, `共享项目-${i}`, {
+      deletedAt: new Date(i * 1000).toISOString(),
+    });
+  }
+  const local = createStorage(initial);
+  const { element } = await openOptions(local);
+
+  const search = element('#backup-search');
+  search.value = '共享项目';
+  search.dispatchEvent(new Event('input'));
+  await waitFor(() => element('#backup-search-status').textContent.includes('25 条历史归档'));
+
+  const cards = () => findAll(element('#backup-list'), node => node.className === 'backup-group');
+  assert.equal(cards().length, 20);
+  const loadMore = element('#backup-load-more');
+  assert.equal(loadMore.hidden, false);
+  assert.match(loadMore.textContent, /剩余 5 条/);
+
+  const firstCard = cards()[0];
+  toggleDetails(firstCard, true);
+
+  loadMore.click();
+  assert.equal(cards().length, 25);
+  assert.equal(loadMore.hidden, true);
+  assert.equal(cards()[0], firstCard);
+  assert.equal(firstCard.open, true);
 });
 
 test('开关首次读取完成前禁用，读取失败保持禁用，切回重试成功后启用', async t => {
@@ -712,4 +787,117 @@ test('代理端口保存期间的慢读数不覆盖新值，保存途中再编�
   page.dispatchEvent(new Event('focus'));
   await flush();
   assert.match(status.textContent, /保存失败/);
+
+  // 保存失败后即使切回读取成功，也不覆盖当前端口或清空保存失败提示
+  local.data.proxyPort = 9090;
+  local.get = originalGet;
+  page.dispatchEvent(new Event('focus'));
+  await flush();
+  assert.equal(portInput.value, '3080');
+  assert.match(status.textContent, /保存失败/);
+});
+
+test('刷新备份列表期间输入搜索不会读旧索引或污染新列表', async t => {
+  const initial = {};
+  for (let i = 1; i <= 22; i++) {
+    initial[archiveKeyOf(i, i * 1000, i)] = makeSnapshot(i, i === 1 ? '旧命中的归档' : `旧归档-${i}`, {
+      deletedAt: new Date(i * 1000).toISOString(),
+    });
+  }
+  const local = createStorage(initial);
+  const { element } = await openOptions(local);
+
+  // 刷新开始前先替换存储数据，并挂起新索引首屏读取，模拟刷新途中触发搜索
+  const nextData = {};
+  for (let i = 1; i <= 22; i++) {
+    nextData[archiveKeyOf(i, (100 + i) * 1000, 100 + i)] = makeSnapshot(
+      i,
+      i === 1 ? '新命中的归档' : `新归档-${i}`,
+      { deletedAt: new Date((100 + i) * 1000).toISOString() },
+    );
+  }
+  const nextStorage = createStorage(nextData);
+  let finishNextEntries;
+  const originalGet = nextStorage.get;
+  let paused = true;
+  local.getKeys = () => nextStorage.getKeys();
+  local.getBytesInUse = keys => nextStorage.getBytesInUse(keys);
+  local.get = keys => {
+    if (paused && Array.isArray(keys)) {
+      paused = false;
+      return new Promise(resolve => {
+        finishNextEntries = () => resolve(originalGet(keys));
+      });
+    }
+    return originalGet(keys);
+  };
+
+  element('#refresh').click();
+  await waitFor(() => typeof finishNextEntries === 'function');
+
+  // 刷新未完成时输入搜索并等待防抖触发，不应按旧索引发起读取
+  const search = element('#backup-search');
+  search.value = '命中的归档';
+  search.dispatchEvent(new Event('input'));
+  await new Promise(resolve => setTimeout(resolve, 160));
+
+  finishNextEntries();
+  await waitFor(() => element('#backup-search-status').textContent.includes('1 条历史归档'));
+  const titles = findAll(element('#backup-list'), node => node.className.includes('group-title')).map(n => n.textContent);
+  assert.deepEqual(titles, ['新命中的归档']);
+  assert.equal(element('#backup-load-more').hidden, true);
+  t.mock.restoreAll();
+});
+
+test('超范围归档时间戳显示时间未知，首屏全部畸形且仍有下一页时不误显空状态，连点复制不提前复位', async t => {
+  const outOfRangeKey = archiveKeyOf(1, 9_000_000_000_000_000, 999);
+  const initial = { [outOfRangeKey]: makeSnapshot(1, '极限时间归档') };
+  const { element } = await openOptions(createStorage(initial));
+  const [meta] = findAll(element('#backup-list'), node => node.className === 'group-meta');
+  assert.match(meta.textContent, /删除于 时间未知/);
+  assert.equal(meta.textContent.includes('NaN'), false);
+
+  // 首屏 20 条均为畸形快照、第 2 页仍有 2 条（先测试第 2 页也是畸形时最终显示空状态）
+  const brokenData = {};
+  for (let i = 1; i <= 22; i++) {
+    brokenData[archiveKeyOf(i, i * 1000, i)] = { broken: true };
+  }
+  const brokenPage = await openOptions(createStorage(brokenData));
+  assert.equal(findAll(brokenPage.element('#backup-list'), node => node.className === 'backup-empty').length, 0);
+  assert.equal(brokenPage.element('#backup-load-more').hidden, false);
+  brokenPage.element('#backup-load-more').click();
+  await flush();
+  assert.equal(brokenPage.element('#backup-load-more').hidden, true);
+  assert.equal(findAll(brokenPage.element('#backup-list'), node => node.className === 'backup-empty').length, 1);
+
+  // 连点复制按钮：首次写入完成后不安排过时定时器盖掉第二次点击的状态
+  const timers = [];
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
+    const entry = { callback, delay, cleared: false };
+    timers.push(entry);
+    return entry;
+  });
+  t.mock.method(globalThis, 'clearTimeout', entry => {
+    if (entry && typeof entry === 'object') entry.cleared = true;
+  });
+
+  const copyPage = await openOptions(createStorage({ 'tabg:g:1': makeSnapshot(1, '复制测试') }));
+  const [card] = findAll(copyPage.element('#backup-list'), node => node.className === 'backup-group');
+  toggleDetails(card, true);
+  const [copyButton] = findAll(card, node => node.tagName === 'BUTTON');
+
+  const resolvers = [];
+  navigator.clipboard.writeText = () => new Promise(resolve => resolvers.push(resolve));
+  copyButton.click();
+  copyButton.click();
+  resolvers[0]();
+  await flush();
+  // 首次点击已过时，既不改文案也不调度定时器
+  assert.equal(timers.length, 0);
+  resolvers[1]();
+  await flush();
+  assert.equal(copyButton.textContent, '已复制');
+  assert.equal(timers.length, 1);
+  timers[0].callback();
+  assert.equal(copyButton.textContent, '复制全部网址');
 });

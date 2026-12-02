@@ -176,3 +176,30 @@ test('代理受策略限制时禁用切换并提示原因', async () => {
   assert.equal(page.socks5.disabled, true);
   assert.match(page.status.textContent, /受浏览器或系统策略限制/);
 });
+
+test('点击切换时控制权变为受限，刷新后保留具体受限提示而非通用重试文案', async t => {
+  t.mock.method(console, 'error', () => {});
+  const page = await openPopup();
+  chrome.runtime.sendMessage = async () => ({ ok: false });
+  page.setGet(async () => ({
+    value: { mode: 'system' },
+    levelOfControl: 'controlled_by_other_extensions',
+  }));
+
+  page.socks5.checked = true;
+  page.socks5.dispatchEvent(new Event('click'));
+  await flush();
+
+  assert.equal(page.system.disabled, true);
+  assert.equal(page.socks5.disabled, true);
+  assert.match(page.status.textContent, /其他扩展控制/);
+});
+
+test('键盘方向键触发单选项 change 事件时也会切换代理', async () => {
+  const page = await openPopup();
+  page.socks5.checked = true;
+  page.socks5.dispatchEvent(new Event('change'));
+  await flush();
+
+  assert.deepEqual(page.messages.map(message => [message.operation, message.mode]), [['setMode', 'socks5']]);
+});

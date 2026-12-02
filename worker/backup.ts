@@ -1,4 +1,16 @@
 import {
+  activeIdOf,
+  activeKey,
+  archiveKey,
+  type GroupSnapshot,
+  LEGACY_KEY,
+  META_KEY,
+  pendingArchiveIdOf,
+  pendingArchiveKey,
+  sanitizeSnapshot,
+  type TabSnapshot,
+} from './backup-store.js';
+import {
   consumeColdMiss,
   noteGroupObject,
   rebuildGroupCache,
@@ -8,231 +20,10 @@ import {
 } from './groupCache.js';
 import { effectiveUrl } from './tabs.js';
 
-// 类型定义
 type TabGroup = chrome.tabGroups.TabGroup;
 
-export interface TabSnapshot {
-  url: string;
-  title: string;
-}
-
-export interface GroupSnapshot {
-  id: number;
-  title: string;
-  color: string;
-  tabs: TabSnapshot[];
-  updatedAt: string;
-  deletedAt?: string;
-}
-
-export interface BackupArchiveRef {
-  key: string;
-  deletedAtMs: number;
-}
-
-export interface BackupEntry {
-  key: string;
-  kind: 'active' | 'archived';
-  snapshot: GroupSnapshot;
-  deletedAtMs?: number;
-}
-
-export interface BackupIndex {
-  activeKeys: string[];
-  archivedKeys: BackupArchiveRef[];
-  legacy: number;
-  bytesInUse?: number;
-  rawEntries?: Record<string, unknown>;
-  preloaded?: Record<string, unknown>;
-}
-
-// v2 存储布局：拆 key，单次备份只写一个小组快照，不再全量重写
-//   tabg:meta                     -> { lastInitAt }
-//   tabg:g:<groupId>              -> 存活组的快照，每组一个 key；键集合本身就是存活组真相
-//   tabg:a:<groupId>:<删除毫秒时间戳>:<随机ID> -> 已删除组的归档，只增不删，恢复靠人工读 JSON
-//   tabg:p:<groupId>              -> 归档尚未完成的标记，成功后才删除
-const META_KEY = 'tabg:meta';
-const ACTIVE_PREFIX = 'tabg:g:';
-const ARCHIVE_PREFIX = 'tabg:a:';
-const PENDING_ARCHIVE_PREFIX = 'tabg:p:';
-const LEGACY_KEY = 'tabGroupBackup'; // v1 的单 key，首次 init 时一次性迁移
 const BROWSER_SESSION_KEY = 'tabg:browser-session'; // storage.session 只用于识别 Chrome 是否重启
 const INIT_THROTTLE_MS = 5 * 60 * 1000; // SW 频繁重启，全量 init 5 分钟最多一次
-
-const activeKey = (groupId: number) => `${ACTIVE_PREFIX}${groupId}`;
-const archiveKey = (groupId: number, deletedAtMs: number) =>
-  `${ARCHIVE_PREFIX}${groupId}:${deletedAtMs}:${crypto.randomUUID()}`;
-const pendingArchiveKey = (groupId: number) => `${PENDING_ARCHIVE_PREFIX}${groupId}`;
-
-function prefixedIdOf(key: string, prefix: string): number | undefined {
-  if (!key.startsWith(prefix)) return;
-  const id = Number(key.slice(prefix.length));
-  if (Number.isSafeInteger(id) && id >= 0 && key === `${prefix}${id}`) return id;
-}
-
-function activeIdOf(key: string): number | undefined {
-  return prefixedIdOf(key, ACTIVE_PREFIX);
-}
-
-function parseArchiveKey(key: string): { id: number; deletedAtMs: number } | undefined {
-  const match = /^tabg:a:(0|[1-9]\d*):(-?(?:0|[1-9]\d*)):[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.exec(key);
-  if (!match) return;
-  const id = Number(match[1]);
-  const deletedAtMs = Number(match[2]);
-  if (Number.isSafeInteger(id) && Number.isSafeInteger(deletedAtMs)) return { id, deletedAtMs };
-}
-
-function archiveIdOf(key: string): number | undefined {
-  return parseArchiveKey(key)?.id;
-}
-
-function pendingArchiveIdOf(key: string): number | undefined {
-  return prefixedIdOf(key, PENDING_ARCHIVE_PREFIX);
-}
-
-function backupKind(key: string) {
-  if (activeIdOf(key) !== undefined) return 'active';
-  if (archiveIdOf(key) !== undefined) return 'archived';
-  if (key === LEGACY_KEY) return 'legacy';
-}
-
-export async function readBackups(includeEntries: boolean) {
-  const storage = chrome.storage.local;
-  // 归档会更换键名，查看和导出必须在同一次读取中取得键和值；只计数时优先只取键名
-  const stored = includeEntries || typeof storage.getKeys !== 'function' ? await storage.get(null) : undefined;
-  const keys = stored ? Object.keys(stored) : await storage.getKeys();
-  const result = { active: 0, archived: 0, legacy: 0, entries: includeEntries ? stored : undefined };
-  for (const key of keys) {
-    const kind = backupKind(key);
-    if (kind) result[kind]++;
-    // 格式异常的原始快照和归档仍可导出供人工查看，但不计入有效份数
-    else if (result.entries && !key.startsWith(ACTIVE_PREFIX) && !key.startsWith(ARCHIVE_PREFIX)) delete result.entries[key];
-  }
-  return result;
-}
-
-export async function readBackupIndex(includeRawEntries = false): Promise<BackupIndex> {
-  const storage = chrome.storage.local;
-  const needFullRecord = includeRawEntries || typeof storage.getKeys !== 'function';
-  const stored = needFullRecord ? await storage.get(null) : undefined;
-  const keys = stored ? Object.keys(stored) : await storage.getKeys();
-
-  const activeKeys: string[] = [];
-  const archivedKeys: BackupArchiveRef[] = [];
-  const backupKeys: string[] = [];
-  let legacy = 0;
-
-  for (const key of keys) {
-    if (activeIdOf(key) !== undefined) {
-      activeKeys.push(key);
-      backupKeys.push(key);
-      continue;
-    }
-    const archive = parseArchiveKey(key);
-    if (archive) {
-      archivedKeys.push({ key, deletedAtMs: archive.deletedAtMs });
-      backupKeys.push(key);
-      continue;
-    }
-    if (key === LEGACY_KEY) {
-      legacy++;
-      backupKeys.push(key);
-      continue;
-    }
-    if (key.startsWith(ACTIVE_PREFIX) || key.startsWith(ARCHIVE_PREFIX)) {
-      backupKeys.push(key);
-    } else if (stored) {
-      delete stored[key];
-    }
-  }
-
-  archivedKeys.sort((a, b) => (b.deletedAtMs - a.deletedAtMs) || (a.key < b.key ? 1 : a.key > b.key ? -1 : 0));
-
-  let bytesInUse: number | undefined;
-  if (typeof storage.getBytesInUse === 'function') {
-    try {
-      bytesInUse = backupKeys.length ? await storage.getBytesInUse(backupKeys) : 0;
-    } catch {
-      bytesInUse = undefined;
-    }
-  }
-
-  return {
-    activeKeys,
-    archivedKeys,
-    legacy,
-    bytesInUse,
-    rawEntries: includeRawEntries ? stored : undefined,
-    preloaded: stored,
-  };
-}
-
-export async function readBackupEntries(
-  keys: string[],
-  preloaded?: Record<string, unknown>,
-): Promise<BackupEntry[]> {
-  if (!keys.length) return [];
-  const record: Record<string, unknown> = preloaded ?? await chrome.storage.local.get(keys);
-  const entries: BackupEntry[] = [];
-  for (const key of keys) {
-    const activeId = activeIdOf(key);
-    if (activeId !== undefined) {
-      const snapshot = sanitizeSnapshot(record[key], activeId);
-      if (snapshot) entries.push({ key, kind: 'active', snapshot });
-      continue;
-    }
-    const archive = parseArchiveKey(key);
-    if (archive) {
-      const snapshot = sanitizeSnapshot(record[key], archive.id);
-      if (snapshot) entries.push({ key, kind: 'archived', snapshot, deletedAtMs: archive.deletedAtMs });
-    }
-  }
-  return entries;
-}
-
-export function matchesBackupQuery(entry: BackupEntry, query: string): boolean {
-  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (!tokens.length) return true;
-  const haystack = [
-    entry.snapshot.title,
-    ...entry.snapshot.tabs.flatMap(tab => [tab.title, tab.url]),
-  ].join('\n').toLowerCase();
-  return tokens.every(token => haystack.includes(token));
-}
-
-export function isClickableBackupUrl(url: string): boolean {
-  try {
-    const { protocol } = new URL(url);
-    return protocol === 'http:' || protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
-export function formatBackupUrls(snapshot: GroupSnapshot): string {
-  return snapshot.tabs.map(tab => tab.url).join('\n');
-}
-
-export function formatBackupMarkdown(snapshot: GroupSnapshot): string {
-  const title = snapshot.title.trim() || '未命名标签组';
-  const lines = snapshot.tabs.map(tab => {
-    const label = (tab.title.trim() || tab.url)
-      .replace(/\s+/g, ' ')
-      .replace(/[\\[\]]/g, '\\$&');
-    const href = tab.url.replace(/\s/g, encodeURIComponent).replace(/\(/g, '%28').replace(/\)/g, '%29');
-    return `- [${label}](${href})`;
-  });
-  return [`## ${title}`, ...lines].join('\n');
-}
-
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) {
-    const kb = bytes / 1024;
-    return `${kb >= 100 ? Math.round(kb) : kb.toFixed(1)} KB`;
-  }
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
 
 async function readLastInitAt(): Promise<number> {
   const result = await chrome.storage.local.get(META_KEY);
@@ -240,43 +31,6 @@ async function readLastInitAt(): Promise<number> {
   return meta && typeof meta === 'object' && typeof (meta as { lastInitAt?: unknown }).lastInitAt === 'number'
     ? (meta as { lastInitAt: number }).lastInitAt
     : 0;
-}
-
-// 读出的数据不信任形状，归一失败就当不存在，避免一份畸形数据让所有备份永久抛错
-function sanitizeSnapshot(value: unknown, expectedId?: number): GroupSnapshot | null {
-  if (!value || typeof value !== 'object') return null;
-  const v = value as Record<string, unknown>;
-  if (
-    typeof v.id !== 'number' ||
-    !Number.isSafeInteger(v.id) ||
-    v.id < 0 ||
-    (expectedId !== undefined && v.id !== expectedId) ||
-    typeof v.title !== 'string' ||
-    typeof v.color !== 'string' ||
-    typeof v.updatedAt !== 'string' ||
-    !Array.isArray(v.tabs)
-  ) {
-    return null;
-  }
-
-  const tabs: TabSnapshot[] = [];
-  for (const item of v.tabs) {
-    if (!item || typeof item !== 'object') continue;
-    const t = item as Record<string, unknown>;
-    if (typeof t.url === 'string' && typeof t.title === 'string') {
-      tabs.push({ url: t.url, title: t.title });
-    }
-  }
-
-  const snapshot: GroupSnapshot = {
-    id: v.id,
-    title: v.title,
-    color: v.color,
-    tabs,
-    updatedAt: v.updatedAt,
-  };
-  if (typeof v.deletedAt === 'string') snapshot.deletedAt = v.deletedAt;
-  return snapshot;
 }
 
 // sanitize 后的内容相同还不够：原始 active 含多余字段、畸形标签或无效时间时仍需借 init 写回清洗
@@ -366,6 +120,12 @@ async function snapshotFingerprint(snapshot: GroupSnapshot): Promise<string> {
 const activeSnapshotCache = new Map<number, string>();
 const unfinishedArchives = new Set<number>();
 let unfinishedArchivesLoaded = false;
+
+export function resetBackupStateForTests() {
+  activeSnapshotCache.clear();
+  unfinishedArchives.clear();
+  unfinishedArchivesLoaded = false;
+}
 
 // 每个 SW 只恢复一次持久化标记，避免重启后同编号的新组覆盖尚未归档的旧快照
 // 返回首次枚举结果，未发生归档恢复时供对账复用，避免重复读取全库
@@ -480,6 +240,75 @@ function isLegacyBackup(value: unknown): value is { active?: Record<string, unkn
     (archived === undefined || Array.isArray(archived));
 }
 
+// v1 迁移：旧的单 key 对象拆进 v2 布局，随本次 init 落盘后删除旧 key
+function applyLegacyMigration(
+  legacy: unknown,
+  liveIds: Set<number>,
+  prior: Map<number, GroupSnapshot>,
+  recoveredArchiveIds: Set<number>,
+  toSet: Record<string, unknown>,
+  toRemove: string[],
+) {
+  if (!isLegacyBackup(legacy)) return;
+  for (const value of Object.values(legacy.active ?? {})) {
+    const snapshot = sanitizeSnapshot(value);
+    // 待归档标记也代表 v2 已处理删除，残留 v1 不得重复归档或复活
+    if (!snapshot || prior.has(snapshot.id) || recoveredArchiveIds.has(snapshot.id)) continue;
+    if (liveIds.has(snapshot.id)) {
+      // 存活组仍按 active 迁移，下面的实时快照会更新内容和时间
+      prior.set(snapshot.id, snapshot);
+      toSet[activeKey(snapshot.id)] = snapshot;
+    } else {
+      // 已删除组直接写归档，不把 v1 数据混入 v2 active 对账
+      const [key, archiveValue] = archiveEntry(snapshot, Date.now());
+      toSet[key] = archiveValue;
+    }
+  }
+  if (legacy.archived) {
+    for (const item of legacy.archived) {
+      const snapshot = sanitizeSnapshot(item);
+      if (!snapshot) continue;
+      const parsedDeletedAt = Date.parse(snapshot.deletedAt ?? '');
+      const deletedAtMs = Number.isNaN(parsedDeletedAt) ? Date.now() : parsedDeletedAt;
+      const [key, value] = archiveEntry(snapshot, deletedAtMs);
+      toSet[key] = value;
+    }
+  }
+  toRemove.push(LEGACY_KEY);
+}
+
+// Chrome 会话恢复会更换组 ID，也可能把旧编号分配给另一个恢复组。全部旧、新快照都参与
+// 唯一匹配；编号碰撞或交换不能绕过归档，也不能在写入后删掉另一个恢复组的新 active
+function matchRestoredGroupIds(
+  storedActiveIds: Set<number>,
+  prior: Map<number, GroupSnapshot>,
+  currentSnapshots: GroupSnapshot[],
+): Map<number, number> {
+  const restoredActiveIds = new Map<number, number>();
+  const oldByIdentity = new Map<string, number[]>();
+  const add = (map: Map<string, number[]>, identity: string, id: number) => {
+    const ids = map.get(identity);
+    if (ids) ids.push(id);
+    else map.set(identity, [id]);
+  };
+  for (const id of storedActiveIds) {
+    const snapshot = prior.get(id);
+    if (snapshot) add(oldByIdentity, restoreIdentityOf(snapshot), id);
+  }
+  // 没有可匹配的旧快照时，不为全部实时组生成无用的恢复身份
+  if (!oldByIdentity.size || !currentSnapshots.length) return restoredActiveIds;
+
+  const liveByIdentity = new Map<string, number[]>();
+  for (const snapshot of currentSnapshots) add(liveByIdentity, restoreIdentityOf(snapshot), snapshot.id);
+  for (const [identity, oldIds] of oldByIdentity) {
+    const liveMatches = liveByIdentity.get(identity);
+    if (oldIds.length === 1 && liveMatches?.length === 1) {
+      restoredActiveIds.set(oldIds[0], liveMatches[0]);
+    }
+  }
+  return restoredActiveIds;
+}
+
 async function reconcileBackup(
   allTabs: chrome.tabs.Tab[],
   initialStorage?: string[] | Record<string, unknown>,
@@ -548,34 +377,7 @@ async function reconcileBackup(
   const toRemove: string[] = [];
   const currentSnapshots: GroupSnapshot[] = [];
 
-  // v1 迁移：旧的单 key 对象拆进 v2 布局，随本次 init 落盘后删除旧 key
-  if (isLegacyBackup(legacy)) {
-    for (const value of Object.values(legacy.active ?? {})) {
-      const snapshot = sanitizeSnapshot(value);
-      // 待归档标记也代表 v2 已处理删除，残留 v1 不得重复归档或复活
-      if (!snapshot || prior.has(snapshot.id) || recoveredArchiveIds.has(snapshot.id)) continue;
-      if (liveIds.has(snapshot.id)) {
-        // 存活组仍按 active 迁移，下面的实时快照会更新内容和时间
-        prior.set(snapshot.id, snapshot);
-        toSet[activeKey(snapshot.id)] = snapshot;
-      } else {
-        // 已删除组直接写归档，不把 v1 数据混入 v2 active 对账
-        const [key, archiveValue] = archiveEntry(snapshot, Date.now());
-        toSet[key] = archiveValue;
-      }
-    }
-    if (legacy.archived) {
-      for (const item of legacy.archived) {
-        const snapshot = sanitizeSnapshot(item);
-        if (!snapshot) continue;
-        const parsedDeletedAt = Date.parse(snapshot.deletedAt ?? '');
-        const deletedAtMs = Number.isNaN(parsedDeletedAt) ? Date.now() : parsedDeletedAt;
-        const [key, value] = archiveEntry(snapshot, deletedAtMs);
-        toSet[key] = value;
-      }
-    }
-    toRemove.push(LEGACY_KEY);
-  }
+  applyLegacyMigration(legacy, liveIds, prior, recoveredArchiveIds, toSet, toRemove);
 
   const tabsByGroup = new Map<number, chrome.tabs.Tab[]>();
   for (const tab of allTabs) {
@@ -598,33 +400,9 @@ async function reconcileBackup(
 
   const deadIds = [...storedActiveIds].filter(id => !liveIds.has(id));
   const currentSnapshotIds = new Set(currentSnapshots.map(snapshot => snapshot.id));
-
-  // Chrome 会话恢复会更换组 ID，也可能把旧编号分配给另一个恢复组。全部旧、新快照都参与
-  // 唯一匹配；编号碰撞或交换不能绕过归档，也不能在写入后删掉另一个恢复组的新 active
-  const restoredActiveIds = new Map<number, number>();
-  if (browserRestart) {
-    const oldByIdentity = new Map<string, number[]>();
-    const add = (map: Map<string, number[]>, identity: string, id: number) => {
-      const ids = map.get(identity);
-      if (ids) ids.push(id);
-      else map.set(identity, [id]);
-    };
-    for (const id of storedActiveIds) {
-      const snapshot = prior.get(id);
-      if (snapshot) add(oldByIdentity, restoreIdentityOf(snapshot), id);
-    }
-    // 没有可匹配的旧快照时，不为全部实时组生成无用的恢复身份
-    if (oldByIdentity.size && currentSnapshots.length) {
-      const liveByIdentity = new Map<string, number[]>();
-      for (const snapshot of currentSnapshots) add(liveByIdentity, restoreIdentityOf(snapshot), snapshot.id);
-      for (const [identity, oldIds] of oldByIdentity) {
-        const liveMatches = liveByIdentity.get(identity);
-        if (oldIds.length === 1 && liveMatches?.length === 1) {
-          restoredActiveIds.set(oldIds[0], liveMatches[0]);
-        }
-      }
-    }
-  }
+  const restoredActiveIds = browserRestart
+    ? matchRestoredGroupIds(storedActiveIds, prior, currentSnapshots)
+    : new Map<number, number>();
 
   // 普通对账只处理死组。新会话还要先归档将被同编号新组覆盖的旧快照；已匹配恢复的旧键
   // 只有在没有其他实时快照接管该编号时才删除，避免交换编号时先写后删把新快照一起删掉
