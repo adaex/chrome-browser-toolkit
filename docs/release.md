@@ -32,7 +32,7 @@
 
 代码完成后先执行 `/code-review` 并处理发现，需要简化时再执行 `/simplify`；评审未结束不得上传
 
-升 `manifest.json` 的 `version`，确保高于线上和草稿版本。先运行 `yarn test`，再用 `node scripts/package-extension.mjs zip` 打包刚通过测试的 `dist/`，核对 ZIP 版本与文件清单。独立运行 `yarn release` 时仍会先重新构建；打包和校验分别使用系统的 `zip` 和 `unzip`
+升 `manifest.json` 的 `version`，确保高于线上和草稿版本。版本号采用 `<年>.<月>.<全局发布序号>`：`<年>` 为 `年份 - 2020`（2026 年为 `6`，2027 年为 `7`，2030 年起为 `10`，保证始终单调递增），`<月>` 为不带前导零的月份（`1`–`12`），`<全局发布序号>` 为自首个版本 `0.1.0` 起累计的发布次数且每次发布严格 `+1`（截至 `0.5.7` 共 14 次，自 `6.12.15` 起按此规则递增）。先运行 `yarn test`，再用 `node scripts/package-extension.mjs zip` 打包刚通过测试的 `dist/`，核对 ZIP 版本与文件清单。独立运行 `yarn release` 时仍会先重新构建；打包和校验分别使用系统的 `zip` 和 `unzip`
 
 代理、组生命周期或无痕变更还要按[测试文档](testing.md)在隔离 Chrome profile 实测，不操作用户自己的代理设置或备份数据
 
