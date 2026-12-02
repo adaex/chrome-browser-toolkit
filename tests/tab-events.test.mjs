@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { queue } from '../dist/worker/queue.js';
-import { createEventRegistry, createProxyIndicatorMock, createStorage, onlyArchive, waitFor } from './helpers.mjs';
+import { createEventRegistry, createProxyIndicatorMock, createStorage, onlyArchive, resetWorkerState, waitFor } from './helpers.mjs';
 
 const drain = () => new Promise(resolve => queue.run(async () => resolve()));
 const tab = (id, groupId = -1) => ({ id, groupId, index: id - 1, windowId: 1, url: `https://example.com/${id}`, title: String(id) });
 
 async function start(name, tabs) {
+  resetWorkerState();
   const { listeners, tabEvents, groupEvents } = createEventRegistry();
   const local = createStorage({ 'tabg:meta': { lastInitAt: Date.now() } });
   globalThis.chrome = {
@@ -200,7 +201,7 @@ test('全屏吸附读取源窗口期间导航到切换页，不能按旧窗口�
   chrome.tabs.move = async id => { moves.push(id); };
   listeners.created(item);
   await waitFor(() => !!finishWindow);
-  const url = chrome.runtime.getURL('switch.html?mode=direct');
+  const url = chrome.runtime.getURL('switch.html?mode=system');
   listeners.updated(1, { url }, { ...item, url });
   finishWindow({ type: 'normal', state: 'normal', tabs: [item] });
   await drain();
@@ -213,7 +214,7 @@ test('查询前已导航到切换页，取消原来的创建任务', async t => 
   chrome.runtime.getURL = path => `chrome-extension://test/${path}`;
   const queries = t.mock.method(chrome.tabs, 'query').mock;
   listeners.created(item);
-  const url = chrome.runtime.getURL('switch.html?mode=direct');
+  const url = chrome.runtime.getURL('switch.html?mode=system');
   listeners.updated(1, { url }, { ...item, url });
   await drain();
   assert.equal(queries.callCount(), 0);

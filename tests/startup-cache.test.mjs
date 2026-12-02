@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { formerGroupOf } from '../dist/worker/groupCache.js';
-import { createEventRegistry, createProxyIndicatorMock, createStorage, flush } from './helpers.mjs';
+import { createEventRegistry, createProxyIndicatorMock, createStorage, flush, resetWorkerState } from './helpers.mjs';
 
 async function pauseInitialQuery(name, latestTabs = []) {
+  resetWorkerState();
   const { listeners, tabEvents, groupEvents } = createEventRegistry();
   const counts = { tabs: 0, groups: 0 };
   let resolveInitial;
@@ -43,3 +44,11 @@ for (const [name, id, changeInfo, expected] of [
     assert.equal(formerGroupOf(id), -1);
   });
 }
+
+test('启动查询返回前，整窗关闭不触发多余的冷启动重查与对账', async () => {
+  const { listeners, resolveInitial, counts } = await pauseInitialQuery('window-closing');
+  listeners.removed(103, { isWindowClosing: true });
+  resolveInitial([]);
+  await flush();
+  assert.deepEqual(counts, { tabs: 1, groups: 0 });
+});

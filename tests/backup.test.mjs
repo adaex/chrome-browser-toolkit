@@ -1,9 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { archiveGroup, backupGroup, initBackupAllGroups, readBackups } from '../dist/worker/backup.js';
+import {
+  archiveGroup,
+  backupGroup,
+  initBackupAllGroups,
+} from '../dist/worker/backup.js';
+import {
+  formatBackupMarkdown,
+  formatBackupUrls,
+  formatBytes,
+  isClickableBackupUrl,
+  matchesBackupQuery,
+  parseBackupQuery,
+  readBackupEntries,
+  readBackupIndex,
+  readRawBackups,
+} from '../dist/worker/backup-store.js';
 import { forgetGroupObject, noteGroupObject } from '../dist/worker/groupCache.js';
-import { createStorage, group, onlyArchive, snapshot } from './helpers.mjs';
+import { createStorage, group, onlyArchive, resetWorkerState, snapshot } from './helpers.mjs';
 
 test('归档写入失败时保留旧 active 快照', async () => {
   let failed = true;
@@ -47,15 +62,15 @@ test('归档失败后重启也会先保留旧组，再写同编号的新组', as
     { failSet: values => failed && Object.keys(values).some(key => key.startsWith('tabg:a:')) },
   );
   globalThis.chrome = { storage: { local } };
-  const beforeRestart = await import('../dist/worker/backup.js?pending-before-restart');
-  await assert.rejects(beforeRestart.archiveGroup(21));
+  resetWorkerState();
+  await assert.rejects(archiveGroup(21));
   assert.equal(local.data['tabg:p:21'], true);
 
   failed = false;
   const currentGroup = { ...group, id: 21, title: '新组' };
   globalThis.chrome = { storage: { local }, tabGroups: { async query() { return [currentGroup]; } } };
-  const afterRestart = await import('../dist/worker/backup.js?pending-after-restart');
-  await afterRestart.initBackupAllGroups([
+  resetWorkerState();
+  await initBackupAllGroups([
     { groupId: 21, index: 0, url: 'https://new.example/', title: '新标签' },
   ], false);
 
@@ -104,9 +119,9 @@ test('单组备份恢复待归档标记时不全量读取归档', async () => {
     tabs: { async query() { return [{ groupId: 41, index: 0, url: 'https://new.example/', title: '新标签' }]; } },
     tabGroups: { async get() { return currentGroup; } },
   };
-  const backup = await import('../dist/worker/backup.js?pending-single-group');
+  resetWorkerState();
 
-  await backup.backupGroup(41);
+  await backupGroup(41);
 
   assert.equal(reads[0], 'tabg:p:41');
   assert.equal(reads.includes(null), false);
@@ -136,13 +151,13 @@ for (const pending of [true, false]) {
       storage: { local },
       tabGroups: { async query() { return []; } },
     };
-    const backup = await import(`../dist/worker/backup.js?archive-order-${pending}`);
+    resetWorkerState();
 
-    await assert.rejects(backup.initBackupAllGroups([], true));
+    await assert.rejects(initBackupAllGroups([], true));
     const secondStarted = writes.some(keys => keys.includes('tabg:p:32'));
     failed = false;
-    await backup.archiveGroup(31);
-    await backup.archiveGroup(32);
+    await archiveGroup(31);
+    await archiveGroup(32);
     assert.equal(secondStarted, false);
   });
 }
@@ -160,9 +175,9 @@ for (const live of [true, false]) {
       storage: { local },
       tabGroups: { async query() { return live ? [{ ...group, id: 33 }] : []; } },
     };
-    const backup = await import(`../dist/worker/backup.js?recovery-precedence-${live}`);
+    resetWorkerState();
 
-    await backup.initBackupAllGroups([], true);
+    await initBackupAllGroups([], true);
     assert.equal(onlyArchive(local, 33).title, 'v2 新快照');
     assert.equal(local.data['tabg:g:33'], undefined);
     assert.equal(local.data.tabGroupBackup, undefined);
@@ -206,8 +221,8 @@ test('畸形归档键不计数但仍保留供导出', async () => {
     if (!hasGetKeys) local.getKeys = undefined;
     globalThis.chrome = { storage: { local } };
 
-    assert.equal((await readBackups(false)).archived, 1);
-    const { entries } = await readBackups(true);
+    assert.equal((await readBackupIndex()).archivedKeys.length, 1);
+    const entries = await readRawBackups();
     assert.equal(entries['tabg:a:not-a-group'].title, '畸形归档');
     assert.equal(entries['tabg:a:1'].title, '不完整归档');
   }
@@ -218,7 +233,7 @@ test('无法识别的备份格式保留原始数据供导出', async () => {
     const local = createStorage({ tabGroupBackup: legacy });
     globalThis.chrome = { storage: { local }, tabGroups: { async query() { return []; } } };
     await initBackupAllGroups([], true);
-    assert.deepEqual((await readBackups(true)).entries, { tabGroupBackup: legacy });
+    assert.deepEqual(await readRawBackups(), { tabGroupBackup: legacy });
   }
 });
 
@@ -629,11 +644,134 @@ test('Chrome 重启后内容相同的多个恢复组不猜测旧快照归属', a
   assert.equal(local.data['tabg:g:523'].id, 523);
 });
 
+test('Chrome 重启后同内容多组复用旧编号时，旧快照归档且存活组重建 active', async () => {
+  const local = createStorage({
+    'tabg:g:521': { ...snapshot, id: 521 },
+    'tabg:meta': { lastInitAt: Date.now() },
+  });
+  const session = createStorage();
+  const restoredGroups = [{ ...group, id: 521 }, { ...group, id: 523 }];
+  const tabs = restoredGroups.map(item => ({
+    groupId: item.id,
+    index: 0,
+    url: snapshot.tabs[0].url,
+    title: snapshot.tabs[0].title,
+  }));
+  globalThis.chrome = {
+    storage: { local, session },
+    tabGroups: { async query() { return restoredGroups; } },
+    tabs: { async query({ groupId }) { return tabs.filter(tab => tab.groupId === groupId); } },
+  };
+
+  await initBackupAllGroups(tabs);
+
+  assert.equal(onlyArchive(local, 521).id, 521);
+  assert.equal(local.data['tabg:g:521'].id, 521);
+  assert.equal(local.data['tabg:g:523'].id, 523);
+  const writesAfterInit = local.writes.length;
+  await backupGroup(521);
+  assert.equal(local.writes.length, writesAfterInit);
+  tabs[0] = { ...tabs[0], title: '新标题' };
+  await backupGroup(521);
+  assert.equal(local.data['tabg:g:521'].tabs[0].title, '新标题');
+});
+
 test('系统时钟回拨后仍执行启动对账', async () => {
   const local = createStorage({ 'tabg:meta': { lastInitAt: Date.now() + 86_400_000 }, 'tabg:g:1': snapshot });
   globalThis.chrome = { storage: { local }, tabGroups: { async query() { return []; } } };
   await initBackupAllGroups([]);
   assert.deepEqual(onlyArchive(local, 1).tabs, snapshot.tabs);
+});
+
+test('备份索引按删除时间倒序排序并统计占用体积，按需读取只反序列化请求键', async t => {
+  const oldKey = 'tabg:a:1:1000:00000000-0000-4000-8000-000000000001';
+  const newKey = 'tabg:a:2:5000:00000000-0000-4000-8000-000000000002';
+  const preEpochKey = 'tabg:a:3:-100:00000000-0000-4000-8000-000000000003';
+  const local = createStorage({
+    'tabg:g:1': snapshot,
+    [oldKey]: { ...snapshot, id: 1, title: '旧归档', deletedAt: '1970-01-01T00:00:01.000Z' },
+    [newKey]: { ...snapshot, id: 2, title: '新归档', deletedAt: '1970-01-01T00:00:05.000Z' },
+    [preEpochKey]: { ...snapshot, id: 3, title: '纪元前', deletedAt: '1969-12-31T23:59:59.900Z' },
+    'tabg:a:bad': { title: '畸形键' },
+    proxyPort: 7890,
+  });
+  globalThis.chrome = { storage: { local } };
+  const reads = t.mock.method(local, 'get').mock;
+
+  const index = await readBackupIndex();
+  assert.equal(reads.callCount(), 0);
+  assert.deepEqual(index.activeKeys, ['tabg:g:1']);
+  assert.deepEqual(index.archivedKeys.map(item => item.key), [newKey, oldKey, preEpochKey]);
+  assert.ok(index.bytesInUse > 0);
+
+  const page = await readBackupEntries([newKey], index);
+  assert.equal(reads.callCount(), 1);
+  assert.equal(page.length, 1);
+  assert.equal(page[0].snapshot.title, '新归档');
+  assert.equal(page[0].deletedAtMs, 5000);
+
+  // 无 getKeys 回退路径：索引阶段一次全量读取，后续分页读取直接命中私有缓存且不触发二次存储读
+  delete local.getKeys;
+  reads.resetCalls();
+  const fallbackIndex = await readBackupIndex();
+  assert.equal(reads.callCount(), 1);
+  const firstPage = await readBackupEntries(['tabg:g:1', newKey], fallbackIndex);
+  assert.equal(reads.callCount(), 1);
+  assert.equal(firstPage.length, 2);
+  const secondPage = await readBackupEntries([oldKey, preEpochKey], fallbackIndex);
+  assert.equal(reads.callCount(), 1);
+  assert.equal(secondPage.length, 2);
+
+  const raw = await readRawBackups();
+  assert.equal('proxyPort' in raw, false);
+  assert.equal(raw['tabg:a:bad'].title, '畸形键');
+});
+
+test('备份搜索、复制格式化、链接协议安全校验与字节格式化', () => {
+  const entry = {
+    key: 'tabg:g:1',
+    kind: 'active',
+    snapshot: {
+      id: 1,
+      title: '工作区',
+      color: 'blue',
+      tabs: [
+        { url: 'https://github.com/org/repo_(test)', title: '代码 [主分支]' },
+        { url: 'chrome://extensions/', title: '' },
+      ],
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    },
+  };
+
+  assert.equal(matchesBackupQuery(entry, ''), true);
+  assert.equal(matchesBackupQuery(entry, '工作区 GITHUB'), true);
+  assert.equal(matchesBackupQuery(entry, parseBackupQuery('主分支 extensions')), true);
+  assert.equal(matchesBackupQuery(entry, '工作区 不存在'), false);
+
+  assert.equal(
+    formatBackupUrls(entry.snapshot),
+    'https://github.com/org/repo_(test)\nchrome://extensions/',
+  );
+  assert.equal(
+    formatBackupMarkdown(entry.snapshot),
+    '## 工作区\n- [代码 \\[主分支\\]](https://github.com/org/repo_%28test%29)\n- [chrome://extensions/](chrome://extensions/)',
+  );
+  assert.equal(
+    formatBackupMarkdown({ ...entry.snapshot, title: '第一行\n第二行' }),
+    '## 第一行 第二行\n- [代码 \\[主分支\\]](https://github.com/org/repo_%28test%29)\n- [chrome://extensions/](chrome://extensions/)',
+  );
+
+  assert.equal(isClickableBackupUrl('https://example.com/a'), true);
+  assert.equal(isClickableBackupUrl('http://127.0.0.1:8080/'), true);
+  assert.equal(isClickableBackupUrl('javascript:alert(1)'), false);
+  assert.equal(isClickableBackupUrl('chrome://settings'), false);
+  assert.equal(isClickableBackupUrl('data:text/html,hi'), false);
+  assert.equal(isClickableBackupUrl('not a url'), false);
+
+  assert.equal(formatBytes(512), '512 B');
+  assert.equal(formatBytes(1536), '1.5 KB');
+  assert.equal(formatBytes(150 * 1024), '150 KB');
+  assert.equal(formatBytes(2 * 1024 * 1024), '2.00 MB');
 });
 
 for (const hasGetKeys of [true, false]) {
@@ -644,8 +782,8 @@ for (const hasGetKeys of [true, false]) {
     await initBackupAllGroups([], true);
     assert.equal(onlyArchive(local, 1).title, snapshot.title);
     assert.equal(local.data['tabg:g:01'].title, '异常键');
-    assert.equal((await readBackups(false)).active, 0);
-    assert.equal((await readBackups(true)).entries['tabg:g:01'].title, '异常键');
+    assert.equal((await readBackupIndex()).activeKeys.length, 0);
+    assert.equal((await readRawBackups())['tabg:g:01'].title, '异常键');
     await initBackupAllGroups([], true);
     assert.equal(onlyArchive(local, 1).title, snapshot.title);
   });
@@ -783,7 +921,7 @@ test('v1 归档迁移保留 Unix 纪元及之前的删除时间', async () => {
     const archives = Object.keys(local.data).filter(key => key.startsWith(`tabg:a:3:${Date.parse(deletedAt)}:`));
     assert.equal(archives.length, 1);
     assert.equal(local.data[archives[0]].deletedAt, deletedAt);
-    assert.equal((await readBackups(false)).archived, 1);
+    assert.equal((await readBackupIndex()).archivedKeys.length, 1);
   }
 });
 

@@ -6,15 +6,22 @@ import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
-test('商店命令：查询只读，保护待审和线上版本，上传成功才送审', t => {
-  const root = mkdtempSync(join(tmpdir(), 'store-cli-test-'));
+function createTempDir(t, prefix) {
+  const root = mkdtempSync(join(tmpdir(), prefix));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const put = (name, content, mode = 0o600) => {
+  const put = (name, content, mode) => {
     const file = join(root, name);
     mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, content, { mode });
+    if (mode === undefined) writeFileSync(file, content);
+    else writeFileSync(file, content, { mode });
     return file;
   };
+  return { root, put };
+}
+
+test('商店命令：查询只读，保护待审和线上版本，上传成功才送审', t => {
+  const { root, put: writeFile } = createTempDir(t, 'store-cli-test-');
+  const put = (name, content, mode = 0o600) => writeFile(name, content, mode);
   execFileSync('git', ['init', '-q', root]);
   put('.git/info/exclude', '*\n');
   const item = 'a'.repeat(32);
@@ -70,4 +77,42 @@ esac\n`, 0o700);
   check('ready', submit, 0, [get, 'yarn test', get, 'POST upload', 'POST publish', get]);
   put('package.json', JSON.stringify({ chromeWebStoreId: 'b'.repeat(32) }));
   check('ready', submit, 1, []);
+});
+
+test('打包脚本忽略 icon 杂项、允许连字符 worker，并在发现多余文件时列出文件名', t => {
+  const { root, put } = createTempDir(t, 'package-ext-test-');
+  for (const asset of ['manifest.json', 'options.html', 'popup.html', 'switch.html', 'ui.css']) {
+    put(asset, asset === 'manifest.json' ? '{"version":"1.0"}' : '');
+  }
+  put('tsconfig.json', JSON.stringify({ include: ['worker', 'popup.ts'] }));
+  put('icon/icon_16.png', 'png');
+  put('icon/.DS_Store', 'junk');
+  cpSync(new URL('../scripts/package-extension.mjs', import.meta.url), join(root, 'scripts/package-extension.mjs'));
+
+  const run = cmd => spawnSync(process.execPath, [join(root, 'scripts/package-extension.mjs'), cmd], {
+    cwd: root,
+    encoding: 'utf8',
+  });
+
+  const copyResult = run('copy');
+  assert.equal(copyResult.status, 0, copyResult.stderr);
+  assert.equal(readFileSync(join(root, 'dist/icon/icon_16.png'), 'utf8'), 'png');
+  assert.throws(() => readFileSync(join(root, 'dist/icon/.DS_Store')));
+
+  put('dist/popup.js', '');
+  put('dist/worker/proxy-v2.js', '');
+  const zipOk = run('zip');
+  assert.equal(zipOk.status, 0, zipOk.stderr);
+
+  put('dist/secret.env', 'oops');
+  const zipBad = run('zip');
+  assert.notEqual(zipBad.status, 0);
+  assert.match(zipBad.stderr, /secret\.env/);
+
+  const imported = spawnSync(
+    process.execPath,
+    ['-e', `import(${JSON.stringify(pathToFileURL(join(root, 'scripts/package-extension.mjs')).href)})`, 'nonexistent-arg'],
+    { cwd: root, encoding: 'utf8' },
+  );
+  assert.equal(imported.status, 0, imported.stderr);
 });

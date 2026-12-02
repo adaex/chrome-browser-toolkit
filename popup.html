@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="light" />
+    <meta name="color-scheme" content="light dark" />
     <title>Browser Toolkit</title>
     <link rel="stylesheet" href="ui.css" />
     <style>
@@ -77,19 +77,19 @@
       }
 
       .proxy-option:hover {
-        border-color: #bdc9d5;
+        border-color: var(--border-hover);
       }
 
       .proxy-option:has(input:checked) {
-        border-color: #28aec3;
+        border-color: var(--accent-border);
         background: var(--accent-soft);
-        box-shadow: 0 0 0 1px rgb(40 174 195 / 12%);
+        box-shadow: 0 0 0 1px var(--accent-ring);
       }
 
       .proxy-option:has(input[value="socks5"]:checked) {
-        border-color: #ef8a78;
-        background: #fff5f2;
-        box-shadow: 0 0 0 1px rgb(239 102 85 / 12%);
+        border-color: var(--socks-border);
+        background: var(--socks-soft);
+        box-shadow: 0 0 0 1px var(--socks-ring);
       }
 
       .proxy-option:has(input:disabled) {
@@ -106,7 +106,7 @@
       }
 
       .proxy-option:has(input[value="socks5"]) input {
-        accent-color: #e76551;
+        accent-color: var(--socks-accent);
       }
 
       .option-copy {
@@ -159,10 +159,10 @@
         <h2 id="proxy-heading">网络代理</h2>
         <div class="proxy-options" role="radiogroup" aria-label="网络代理模式">
           <label class="proxy-option">
-            <input type="radio" name="proxy-mode" value="direct" disabled />
+            <input type="radio" name="proxy-mode" value="system" disabled />
             <span class="option-copy">
-              <strong>直连</strong>
-              <small>不通过代理访问</small>
+              <strong>跟随系统</strong>
+              <small>使用系统网络代理设置</small>
             </span>
           </label>
           <label class="proxy-option">

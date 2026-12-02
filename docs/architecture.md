@@ -6,7 +6,7 @@
 
 文件位置与职责见 [README 项目结构](../README.md#项目结构)
 
-两个功能开关分别存于 `chrome.storage.local` 的 `featureSettings.deduplicate` 和 `featureSettings.fullscreen`，每次改动只写对应开关。打开或切回设置页时读取最新值，不覆盖该页尚未保存的输入。后台一次读取两个开关和旧 `featureSettings` 对象；没有单独设置的开关沿用旧值，默认开启。本机代理端口存于 `proxyPort`，默认 `7890`。`storage.session` 只保存当前 Chrome 会话的备份对账标记，不放备份内容
+两个功能开关分别存于 `chrome.storage.local` 的 `featureSettings.deduplicate` 和 `featureSettings.fullscreen`，每次改动只写对应开关。打开或切回设置页时读取开关和代理端口的最新值，不覆盖该页尚未保存的输入。后台一次读取两个开关和旧 `featureSettings` 对象；没有单独设置的开关沿用旧值，默认开启。本机代理端口存于 `proxyPort`，默认 `7890`。`storage.session` 只保存当前 Chrome 会话的备份对账标记，不放备份内容
 
 ## 后台入口与事件
 
@@ -16,7 +16,7 @@
 | --- | --- |
 | `proxy.settings.onChange` | 重新读取实际代理状态，更新工具栏图标和悬停标题；启动时也同步一次 |
 | `tabs.onCreated` | 按开关先去重，未命中且符合条件才吸附全屏窗口，避免焦点打架 |
-| `tabs.onUpdated` | 聚焦窗口中当前标签的 URL 变化才新排去重，已有后台标签和后台窗口的选中标签跳转不抢焦点；创建时已排队的检查继续完成。complete、complete 后 title 再变、groupId 变化时备份相关组，离组／换组时新旧组都拍 |
+| `tabs.onUpdated` | 聚焦窗口中当前标签的 URL 变化才新排去重，已有后台标签和后台窗口的选中标签跳转不抢焦点；创建时已排队的检查继续完成。complete、complete 后 title 或 url 再变（覆盖 SPA 路由切换）、groupId 变化时备份相关组，离组／换组时新旧组都拍 |
 | `tabs.onRemoved` | 标签关闭后重拍其所属组；整窗关闭除外，组随窗口删除后直接归档 |
 | `tabs.onMoved` / `tabs.onDetached` | 同窗拖动后更新组内顺序，跨窗拖出后重拍原组；事件不带 groupId，靠缓存定位 |
 | `tabGroups.onUpdated` | 更新组对象缓存；组名或颜色变化才备份，纯折叠变化不重写，因为快照不存 collapsed |
@@ -24,7 +24,7 @@
 
 首次组快照由标签入组时的 `tabs.onUpdated(groupId)` 负责，不监听 `tabGroups.onCreated`
 
-启动时立即重建标签归属缓存，查询失败直接中止。init 默认按 5 分钟节流；`storage.session` 没有当前会话标记时表示 Chrome 已重启或扩展首次运行，本次强制完整对账，成功后才写标记，因此 SW 休眠重启不会取消节流。若缓存就绪前发生归属事件 miss，则重新查询最新标签、重建缓存并强刷一次。重建不能让旧查询快照覆盖事件刚写入的归属
+启动时立即重建标签归属缓存，查询失败直接中止；后续归属事件发生 miss 时允许触发一次重建与强刷对账，避免整个 SW 周期持续漏拍。init 默认按 5 分钟节流；`storage.session` 没有当前会话标记时表示 Chrome 已重启或扩展首次运行，本次强制完整对账，成功后才写标记，因此 SW 休眠重启不会取消节流。若缓存就绪前发生归属事件 miss，则重新查询最新标签、重建缓存并强刷一次。重建不能让旧查询快照覆盖事件刚写入的归属
 
 同组待执行备份会合并。备份执行期间来了新事件，可再排一次读取最新状态。删除组时取消该组尚未取齐数据的任务，以便复用编号的新组在旧组归档后单独备份
 
@@ -32,7 +32,7 @@
 
 清单声明 `incognito: "split"`，无痕进程不调用 `startNormalMode()`，不注册业务监听、不查询标签、不读写备份。split 与普通进程仍共享 `storage.local`，不能只改清单而漏掉入口隔离
 
-弹窗与设置页在无痕上下文禁用代理修改，共享代理写入口也检查 regular 上下文，不能绕过 UI 改写 regular 代理。无痕 split 进程不注册外部代理消息入口
+弹窗、设置页与外部切换页在无痕上下文均不读写普通窗口的代理配置或 `storage.local` 数据，共享代理写入口也检查 regular 上下文，不能绕过 UI 改写 regular 代理。无痕 split 进程不注册外部代理消息入口
 
 旧版本可能已经保存的无痕备份没有来源标记，不猜测并自动清理，避免误删正常归档
 
@@ -49,16 +49,16 @@
 
 相关模块为 `worker/proxy.ts`、`popup.ts`、`options.ts` 与 `switch.ts`
 
-- 仅提供 `direct` 与本机 `socks5`，主机固定 `127.0.0.1`，`scope` 固定为 `regular`，不提供 PAC、多配置或认证管理
+- 仅提供 `system`（跟随系统）与本机 `socks5`，主机固定 `127.0.0.1`，`scope` 固定为 `regular`，不提供 PAC、多配置或认证管理；切换为 `system` 时调用 `chrome.proxy.settings.clear({ scope: 'regular' })` 释放控制权，让 Chrome 恢复默认系统代理设置
 - 本扩展已控制本机 SOCKS5 时，保存端口也更新实际代理；若存储失败则回滚到原配置。其他情况下只保存端口偏好
-- 状态以 `chrome.proxy.settings` 的实际配置和 `levelOfControl` 为准；其他扩展控制时只提示，不抢控制权，也不检查延迟或连通性
+- 状态以 `chrome.proxy.settings` 的实际配置和 `levelOfControl` 为准；其他扩展控制或受策略限制（`not_controllable`）时只提示，不抢控制权，也不检查延迟或连通性；本机 SOCKS5 配置省略端口时按协议默认 `1080` 识别
 - 状态读取带版本保护，慢返回的旧结果不得覆盖新图标
 
-本机脚本可打开 `chrome-extension://<扩展ID>/switch.html?mode=direct|socks5`，不需要常驻 helper 或新增权限。弹窗、设置页与外部页都通过 `PROXY_MESSAGE` 把写入交给普通后台，由 `proxyWriteQueue` 串行执行，避免跨页面连续操作用旧状态互相覆盖
+本机脚本可打开 `chrome-extension://<扩展ID>/switch.html?mode=system|socks5`，不需要常驻 helper 或新增权限。弹窗、设置页与外部页都通过 `PROXY_MESSAGE` 把写入交给普通后台，由 `proxyWriteQueue` 串行执行，避免跨页面连续操作用旧状态互相覆盖
 
-外部命令在相同模式下跳过写入，其他扩展控制时拒绝；成功后关闭当前标签，失败保留页面。该页不得加入 `web_accessible_resources`
+外部命令在相同模式且端口一致时跳过写入，当前本机 SOCKS5 端口与已保存端口不同且可控时应用新端口，其他扩展控制或受策略限制时拒绝；释放控制权切回 `system` 后会复读状态，若由更低优先级的其他扩展接管则按受限处理，若仍未恢复为 `system`（如受启动参数覆盖）则视为失败；成功后关闭当前标签，失败保留页面。该页不得加入 `web_accessible_resources`
 
-工具栏、弹窗和设置页使用一致的代理状态图标：直连为三色实心，SOCKS5 为同外径三色空心，跟随系统设置和其他模式为灰色，但状态文字分别显示「跟随系统设置」与「其他代理模式」。页面启动读取一次实际状态，随后消费 `proxy.settings.onChange`；弹窗统一刷新图标、单选项和状态文字，慢返回的旧结果不得覆盖新状态。状态未确认或读取失败时隐藏页面图标，确认后同步替代文本；无痕页面保持隐藏，不伪装成直连。图标资源与导出规则见[代理状态图标文档](../design/icon-states/README.md)
+工具栏、弹窗和设置页使用一致的代理状态图标：跟随系统为三色实心，SOCKS5 为同外径三色空心，直连和其他模式为灰色，但状态文字分别显示「直连」与「其他代理模式」。页面启动读取一次实际状态，随后消费 `proxy.settings.onChange`；弹窗统一刷新图标、单选项和状态文字，慢返回的旧结果不得覆盖新状态。状态未确认或读取失败时隐藏页面图标，确认后同步替代文本；无痕页面保持隐藏，无痕弹窗同时隐藏指向设置页与备份页的链接。图标资源与导出规则见[代理状态图标文档](../design/icon-states/README.md)
 
 ## 内存缓存
 
@@ -91,7 +91,7 @@
 
 ## 标签组备份
 
-设置页先显示备份份数。支持 `storage.local.getKeys()` 的 Chrome 不必为计数读取归档内容；展开查看或导出时才生成完整 JSON。备份仅供复制或导出后手动重建，不做一键恢复
+设置页备份面板（`options-backups.ts`）通过纯只读模块 `worker/backup-store.ts` 读取数据，不引入后台写状态或标签缓存。打开时先通过 `storage.local.getKeys()`（支持时）枚举键名、估算备份占用体积，并按删除时间戳倒序只读取存活组与最近一页归档（每页 20 条）；折叠态卡片只渲染摘要，首次展开再懒挂载按钮与标签列表，翻页增量追加且保留已展开组状态。搜索输入防抖并按需拉取剩余历史归档，命中较多时同样按批展示；展开「查看原始 JSON」与导出均独立调用 `readRawBackups()`，不重绘卡片列表。备份仅供查看、复制链接或导出后手动重建，不做一键恢复
 
 v2 按组拆 key，v1 的单 key `tabGroupBackup` 在首次 init 时迁移后删除：
 
@@ -104,7 +104,7 @@ tabg:p:<groupId>              待归档标记；归档前写入，完成后删�
 
 `storage.session` 的 `tabg:browser-session` 是当前 Chrome 会话已完成对账的标记，不属于备份，也不会随导出读取
 
-快照字段以 `worker/backup.ts` 的 `GroupSnapshot` 为准；`updatedAt` 记录拍照时间，`deletedAt` 仅归档项有。组编号必须是非负安全整数，active 键编号必须与快照编号一致；备份计数接受含正、零或负删除毫秒时间戳的完整归档键，畸形快照和归档仍保留供导出
+快照字段以 `worker/backup-store.ts` 的 `GroupSnapshot` 为准；`updatedAt` 记录拍照时间，`deletedAt` 仅归档项有。组编号必须是非负安全整数，active 键编号必须与快照编号一致；备份计数接受含正、零或负删除毫秒时间戳的完整归档键，畸形快照和归档仍保留供导出
 
 ### 单组备份与归档
 

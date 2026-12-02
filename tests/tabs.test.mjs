@@ -57,7 +57,7 @@ for (const { name, duplicates, expectedCalls, removed = true } of duplicateCases
 }
 
 test('扩展代理切换页不参与重复标签合并', async () => {
-  const url = 'chrome-extension://test-extension/switch.html?mode=direct';
+  const url = 'chrome-extension://test-extension/switch.html?mode=system';
   const oldTab = { id: 1, url, groupId: -1, windowId: 1, pinned: false };
   const newTab = { ...oldTab, id: 2 };
   const calls = [];
@@ -157,7 +157,7 @@ const fullscreenCases = [
   },
   {
     name: '全屏吸附前发现 URL 晚到的代理切换页时保留原窗口',
-    sourceTabs: [{ id: 2, pendingUrl: 'chrome-extension://test-extension/switch.html?mode=direct' }],
+    sourceTabs: [{ id: 2, pendingUrl: 'chrome-extension://test-extension/switch.html?mode=system' }],
     expectedWindowReads: 1,
   },
   {

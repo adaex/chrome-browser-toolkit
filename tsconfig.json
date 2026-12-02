@@ -1,6 +1,8 @@
 {
   "compilerOptions": {
     "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "target": "ESNext",
     "module": "ESNext",
     "moduleResolution": "Bundler",
@@ -10,5 +12,5 @@
     "pretty": true,
     "removeComments": true
   },
-  "include": ["worker", "options.ts", "popup.ts", "switch.ts", "ui.ts"]
+  "include": ["worker", "options.ts", "options-backups.ts", "popup.ts", "switch.ts", "ui.ts"]
 }
