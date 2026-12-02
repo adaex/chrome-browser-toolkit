@@ -6,7 +6,7 @@
 
 文件位置与职责见 [README 项目结构](../README.md#项目结构)
 
-两个功能开关分别存于 `chrome.storage.local` 的 `featureSettings.deduplicate` 和 `featureSettings.fullscreen`，每次改动只写对应开关。打开或切回设置页时读取最新值，不覆盖该页尚未保存的输入。后台一次读取两个开关和旧 `featureSettings` 对象；没有单独设置的开关沿用旧值，默认开启。本机代理端口存于 `proxyPort`，默认 `7890`。`storage.session` 只保存当前 Chrome 会话的备份对账标记，不放备份内容
+两个功能开关分别存于 `chrome.storage.local` 的 `featureSettings.deduplicate` 和 `featureSettings.fullscreen`，每次改动只写对应开关。打开或切回设置页时读取开关和代理端口的最新值，不覆盖该页尚未保存的输入。后台一次读取两个开关和旧 `featureSettings` 对象；没有单独设置的开关沿用旧值，默认开启。本机代理端口存于 `proxyPort`，默认 `7890`。`storage.session` 只保存当前 Chrome 会话的备份对账标记，不放备份内容
 
 ## 后台入口与事件
 
@@ -16,7 +16,7 @@
 | --- | --- |
 | `proxy.settings.onChange` | 重新读取实际代理状态，更新工具栏图标和悬停标题；启动时也同步一次 |
 | `tabs.onCreated` | 按开关先去重，未命中且符合条件才吸附全屏窗口，避免焦点打架 |
-| `tabs.onUpdated` | 聚焦窗口中当前标签的 URL 变化才新排去重，已有后台标签和后台窗口的选中标签跳转不抢焦点；创建时已排队的检查继续完成。complete、complete 后 title 再变、groupId 变化时备份相关组，离组／换组时新旧组都拍 |
+| `tabs.onUpdated` | 聚焦窗口中当前标签的 URL 变化才新排去重，已有后台标签和后台窗口的选中标签跳转不抢焦点；创建时已排队的检查继续完成。complete、complete 后 title 或 url 再变（覆盖 SPA 路由切换）、groupId 变化时备份相关组，离组／换组时新旧组都拍 |
 | `tabs.onRemoved` | 标签关闭后重拍其所属组；整窗关闭除外，组随窗口删除后直接归档 |
 | `tabs.onMoved` / `tabs.onDetached` | 同窗拖动后更新组内顺序，跨窗拖出后重拍原组；事件不带 groupId，靠缓存定位 |
 | `tabGroups.onUpdated` | 更新组对象缓存；组名或颜色变化才备份，纯折叠变化不重写，因为快照不存 collapsed |
@@ -24,7 +24,7 @@
 
 首次组快照由标签入组时的 `tabs.onUpdated(groupId)` 负责，不监听 `tabGroups.onCreated`
 
-启动时立即重建标签归属缓存，查询失败直接中止。init 默认按 5 分钟节流；`storage.session` 没有当前会话标记时表示 Chrome 已重启或扩展首次运行，本次强制完整对账，成功后才写标记，因此 SW 休眠重启不会取消节流。若缓存就绪前发生归属事件 miss，则重新查询最新标签、重建缓存并强刷一次。重建不能让旧查询快照覆盖事件刚写入的归属
+启动时立即重建标签归属缓存，查询失败直接中止；后续归属事件发生 miss 时允许触发一次重建与强刷对账，避免整个 SW 周期持续漏拍。init 默认按 5 分钟节流；`storage.session` 没有当前会话标记时表示 Chrome 已重启或扩展首次运行，本次强制完整对账，成功后才写标记，因此 SW 休眠重启不会取消节流。若缓存就绪前发生归属事件 miss，则重新查询最新标签、重建缓存并强刷一次。重建不能让旧查询快照覆盖事件刚写入的归属
 
 同组待执行备份会合并。备份执行期间来了新事件，可再排一次读取最新状态。删除组时取消该组尚未取齐数据的任务，以便复用编号的新组在旧组归档后单独备份
 
@@ -32,7 +32,7 @@
 
 清单声明 `incognito: "split"`，无痕进程不调用 `startNormalMode()`，不注册业务监听、不查询标签、不读写备份。split 与普通进程仍共享 `storage.local`，不能只改清单而漏掉入口隔离
 
-弹窗与设置页在无痕上下文禁用代理修改，共享代理写入口也检查 regular 上下文，不能绕过 UI 改写 regular 代理。无痕 split 进程不注册外部代理消息入口
+弹窗、设置页与外部切换页在无痕上下文均不读写普通窗口的代理配置或 `storage.local` 数据，共享代理写入口也检查 regular 上下文，不能绕过 UI 改写 regular 代理。无痕 split 进程不注册外部代理消息入口
 
 旧版本可能已经保存的无痕备份没有来源标记，不猜测并自动清理，避免误删正常归档
 
@@ -51,12 +51,12 @@
 
 - 仅提供 `direct` 与本机 `socks5`，主机固定 `127.0.0.1`，`scope` 固定为 `regular`，不提供 PAC、多配置或认证管理
 - 本扩展已控制本机 SOCKS5 时，保存端口也更新实际代理；若存储失败则回滚到原配置。其他情况下只保存端口偏好
-- 状态以 `chrome.proxy.settings` 的实际配置和 `levelOfControl` 为准；其他扩展控制时只提示，不抢控制权，也不检查延迟或连通性
+- 状态以 `chrome.proxy.settings` 的实际配置和 `levelOfControl` 为准；其他扩展控制或受策略限制（`not_controllable`）时只提示，不抢控制权，也不检查延迟或连通性；本机 SOCKS5 配置省略端口时按协议默认 `1080` 识别
 - 状态读取带版本保护，慢返回的旧结果不得覆盖新图标
 
 本机脚本可打开 `chrome-extension://<扩展ID>/switch.html?mode=direct|socks5`，不需要常驻 helper 或新增权限。弹窗、设置页与外部页都通过 `PROXY_MESSAGE` 把写入交给普通后台，由 `proxyWriteQueue` 串行执行，避免跨页面连续操作用旧状态互相覆盖
 
-外部命令在相同模式下跳过写入，其他扩展控制时拒绝；成功后关闭当前标签，失败保留页面。该页不得加入 `web_accessible_resources`
+外部命令在相同模式且端口一致时跳过写入，当前本机 SOCKS5 端口与已保存端口不同且可控时应用新端口，其他扩展控制或受策略限制时拒绝；成功后关闭当前标签，失败保留页面。该页不得加入 `web_accessible_resources`
 
 工具栏、弹窗和设置页使用一致的代理状态图标：直连为三色实心，SOCKS5 为同外径三色空心，跟随系统设置和其他模式为灰色，但状态文字分别显示「跟随系统设置」与「其他代理模式」。页面启动读取一次实际状态，随后消费 `proxy.settings.onChange`；弹窗统一刷新图标、单选项和状态文字，慢返回的旧结果不得覆盖新状态。状态未确认或读取失败时隐藏页面图标，确认后同步替代文本；无痕页面保持隐藏，不伪装成直连。图标资源与导出规则见[代理状态图标文档](../design/icon-states/README.md)
 

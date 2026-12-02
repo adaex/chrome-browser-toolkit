@@ -63,6 +63,12 @@ test('默认使用本机 SOCKS5 7890，直连通过显式 direct 设置', async 
     { value: localSocks(DEFAULT_PROXY_PORT), scope: 'regular' },
     { value: { mode: 'direct' }, scope: 'regular' },
   ]);
+
+  for (const levelOfControl of ['controlled_by_other_extensions', 'not_controllable']) {
+    const blocked = installChrome({ value: { mode: 'direct' }, levelOfControl });
+    await assert.rejects(applyProxyWrite({ operation: 'setMode', mode: 'socks5' }));
+    assert.equal(blocked.sets.length, 0);
+  }
 });
 
 test('弹窗、设置页和外部页的公开写入入口发送统一后台消息', async () => {
@@ -70,7 +76,7 @@ test('弹窗、设置页和外部页的公开写入入口发送统一后台消�
 
   await setProxyMode('socks5');
   await saveProxyPort(1080);
-  assert.equal(await requestExternalProxyMode('direct'), true);
+  assert.deepEqual(await requestExternalProxyMode('direct'), { applied: true });
 
   assert.deepEqual(messages, [
     { type: PROXY_MESSAGE, operation: 'setMode', mode: 'socks5' },
@@ -79,31 +85,64 @@ test('弹窗、设置页和外部页的公开写入入口发送统一后台消�
   ]);
   assert.equal(sets.length, 0);
 
+  chrome.runtime.sendMessage = async () => ({ ok: true, applied: false, blockedBy: 'not_controllable' });
+  assert.deepEqual(await requestExternalProxyMode('direct'), { applied: false, blockedBy: 'not_controllable' });
+
+  chrome.runtime.sendMessage = async () => ({ ok: true, applied: false });
+  await assert.rejects(requestExternalProxyMode('direct'), /Proxy write failed/);
+
   chrome.runtime.sendMessage = async () => ({ ok: false });
   await assert.rejects(setProxyMode('direct'), /Proxy write failed/);
 });
 
-test('外部切换跳过相同模式，并在其他扩展控制时拒绝写入', async () => {
+test('外部切换跳过相同模式，可控端口不一致时应用新端口，不可控时拒绝写入', async t => {
   const direct = installChrome();
-  assert.equal(await applyExternalProxyMode('direct'), true);
+  assert.deepEqual(await applyExternalProxyMode('direct'), { applied: true });
   assert.equal(direct.sets.length, 0);
 
   const blocked = installChrome({
     value: localSocks(7890),
     levelOfControl: 'controlled_by_other_extensions',
   });
-  assert.equal(await applyExternalProxyMode('direct'), false);
+  assert.deepEqual(await applyExternalProxyMode('direct'), { applied: false, blockedBy: 'other_extension' });
   assert.equal(blocked.sets.length, 0);
   assert.equal(blocked.local.writes.length, 0);
 
+  const locked = installChrome({
+    value: { mode: 'direct' },
+    levelOfControl: 'not_controllable',
+  });
+  assert.deepEqual(await applyExternalProxyMode('socks5'), { applied: false, blockedBy: 'not_controllable' });
+  assert.equal(locked.sets.length, 0);
+
+  const samePort = installChrome({
+    value: localSocks(1080),
+    levelOfControl: 'controllable_by_this_extension',
+    initial: { proxyPort: 1080 },
+  });
+  assert.deepEqual(await applyExternalProxyMode('socks5'), { applied: true });
+  assert.equal(samePort.sets.length, 0);
+
+  const differentPort = installChrome({
+    value: localSocks(9999),
+    levelOfControl: 'controllable_by_this_extension',
+    initial: { proxyPort: 1080 },
+  });
+  const portReads = t.mock.method(differentPort.local, 'get').mock;
+  assert.deepEqual(await applyExternalProxyMode('socks5'), { applied: true });
+  assert.equal(portReads.callCount(), 1);
+  assert.deepEqual(differentPort.sets, [
+    { value: localSocks(1080), scope: 'regular' },
+  ]);
+
   const changed = installChrome({ initial: { proxyPort: 1080 } });
-  assert.equal(await applyExternalProxyMode('socks5'), true);
+  assert.deepEqual(await applyExternalProxyMode('socks5'), { applied: true });
   assert.deepEqual(changed.sets, [
     { value: localSocks(1080), scope: 'regular' },
   ]);
 });
 
-test('代理状态读取 Chrome 实际配置和外部控制状态', async () => {
+test('代理状态读取 Chrome 实际配置、受策略限制与缺省端口', async () => {
   installChrome({
     value: localSocks(1080),
     levelOfControl: 'controlled_by_other_extensions',
@@ -113,8 +152,38 @@ test('代理状态读取 Chrome 实际配置和外部控制状态', async () => 
   assert.deepEqual(await readProxyStatus(), {
     mode: 'socks5',
     port: 1080,
-    controlledByOther: true,
+    blockedBy: 'other_extension',
   });
+
+  const { titles } = installChrome({
+    value: { mode: 'direct' },
+    levelOfControl: 'not_controllable',
+  });
+  assert.deepEqual(await readProxyStatus(), {
+    mode: 'direct',
+    port: DEFAULT_PROXY_PORT,
+    blockedBy: 'not_controllable',
+  });
+  await syncProxyIndicator();
+  assert.match(titles[0].title, /受策略限制/);
+
+  installChrome({
+    value: { mode: 'fixed_servers', rules: { singleProxy: { scheme: 'socks5', host: '127.0.0.1' } } },
+    levelOfControl: 'controllable_by_this_extension',
+    initial: { proxyPort: 7890 },
+  });
+  assert.deepEqual(await readProxyStatus(), {
+    mode: 'socks5',
+    port: 1080,
+    portToApply: 7890,
+  });
+
+  installChrome({
+    value: { mode: 'fixed_servers', rules: { singleProxy: { scheme: 'socks5', host: '127.0.0.1', port: 0 } } },
+    levelOfControl: 'controllable_by_this_extension',
+    initial: { proxyPort: 7890 },
+  });
+  assert.equal((await readProxyStatus()).mode, 'other');
 });
 
 test('直连、本机代理、系统代理和其他模式使用对应状态图标', async () => {

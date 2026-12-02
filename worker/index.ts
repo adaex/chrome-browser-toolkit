@@ -1,5 +1,6 @@
 import { archiveGroup, backupGroup, initBackupAllGroups } from './backup.js';
 import {
+  beginGroupObjectTracking,
   forgetGroupObject,
   forgetTab,
   formerGroupOf,
@@ -108,9 +109,36 @@ function startNormalMode() {
   chrome.proxy.settings.onChange.addListener(refreshProxyIndicator);
   refreshProxyIndicator();
 
-  // 启动对账占据队首，从第一次查询起记录组的变动
+  // 启动对账占据队首，从第一次查询起记录组的变动；失败后允许后续归属 miss 触发一次重建
+  let startupState: 'pending' | 'failed' | 'done' = 'pending';
+  function runStartup(task: () => Promise<void>) {
+    startupState = 'pending';
+    // 排队等待期间也要记录组删除，避免复用编号的新组在旧组归档前被恢复对账覆盖
+    const endTracking = beginGroupObjectTracking();
+    queue.run(async () => {
+      try {
+        await task();
+        startupState = 'done';
+      } catch (error) {
+        startupState = 'failed';
+        throw error;
+      } finally {
+        endTracking();
+      }
+    });
+  }
+
   const startup = initBackupAllGroups();
-  queue.run(() => startup);
+  startup.catch(() => {});
+  runStartup(() => startup);
+
+  function formerGroupOrRecover(tabId: number): number | undefined {
+    const groupId = formerGroupOf(tabId);
+    if (groupId === undefined && startupState === 'failed') {
+      runStartup(() => initBackupAllGroups(undefined, true));
+    }
+    return groupId;
+  }
 
   chrome.tabs.onCreated.addListener(tab => {
     const tabId = tab.id;
@@ -125,7 +153,7 @@ function startNormalMode() {
 
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     const groupChanged = changeInfo.groupId != null;
-    const prevGroupId = groupChanged ? formerGroupOf(tabId) : undefined;
+    const prevGroupId = groupChanged ? formerGroupOrRecover(tabId) : undefined;
     noteGroup(tabId, tab.groupId);
 
     if (changeInfo.url) {
@@ -142,8 +170,11 @@ function startNormalMode() {
       }
     }
 
-    // complete 后拍下当前标题；之后 SPA 等场景再改标题时补拍
-    if (changeInfo.status === 'complete' || (changeInfo.title != null && tab.status === 'complete')) {
+    // complete 后拍下当前标题；之后 SPA 等场景改网址或改标题时补拍
+    if (
+      changeInfo.status === 'complete' ||
+      (tab.status === 'complete' && (changeInfo.title != null || changeInfo.url != null))
+    ) {
       scheduleBackup(tab.groupId);
     }
 
@@ -157,15 +188,14 @@ function startNormalMode() {
   chrome.tabs.onRemoved.addListener((tabId, removeInfo) => {
     pendingTabChecks.delete(tabId);
     if (checking) changedTabs.add(tabId);
-    const groupId = formerGroupOf(tabId);
+    // 整窗关闭时组本身也会被删，tabGroups.onRemoved 会归档整组，这里不用查归属也不再拍
+    const groupId = removeInfo.isWindowClosing ? undefined : formerGroupOrRecover(tabId);
     forgetTab(tabId);
-
-    // 整窗关闭时组本身也会被删，tabGroups.onRemoved 会归档整组，这里不用再拍
     if (!removeInfo.isWindowClosing) scheduleBackup(groupId);
   });
 
   // 同窗拖动会改变组内顺序，跨窗拖出会改变原组成员；两种事件都不带 groupId
-  const backupAfterMove = (tabId: number) => scheduleBackup(formerGroupOf(tabId));
+  const backupAfterMove = (tabId: number) => scheduleBackup(formerGroupOrRecover(tabId));
   chrome.tabs.onMoved.addListener(backupAfterMove);
   chrome.tabs.onDetached.addListener(backupAfterMove);
 

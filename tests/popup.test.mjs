@@ -151,3 +151,13 @@ test('无痕弹窗不读取或监听代理，也不显示默认直连图标', as
   assert.equal(page.image.alt, '');
   assert.equal(page.status.textContent, '请在普通窗口中切换代理');
 });
+
+test('代理受策略限制时禁用切换并提示原因', async () => {
+  const page = await openPopup(false, async () => ({
+    value: { mode: 'direct' },
+    levelOfControl: 'not_controllable',
+  }));
+  assert.equal(page.direct.disabled, true);
+  assert.equal(page.socks5.disabled, true);
+  assert.match(page.status.textContent, /受浏览器或系统策略限制/);
+});

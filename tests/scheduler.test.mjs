@@ -57,7 +57,9 @@ test('备份按组合并、纯折叠不重写，功能开关无需重启即可�
   assert.equal(local.writes.length, 3);
 
   local.data.featureSettings = { deduplicate: false, fullscreen: true };
-  listeners.updated(tab.id, { url: 'https://example.com/next' }, { ...tab, url: 'https://example.com/next' });
-  await flush();
+  tab = { ...tab, url: 'https://example.com/next' };
+  listeners.updated(tab.id, { url: tab.url }, tab);
+  await waitFor(() => local.writes.length === 4, 'SPA 仅改网址备份未完成');
   assert.equal(allTabQueries, 0);
+  assert.equal(local.data['tabg:g:1'].tabs[0].url, 'https://example.com/next');
 });

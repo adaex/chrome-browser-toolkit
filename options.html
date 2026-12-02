@@ -121,6 +121,11 @@
         border-top: 1px solid var(--border);
       }
 
+      .setting-row:has(input:disabled) {
+        cursor: not-allowed;
+        opacity: 0.65;
+      }
+
       .setting-copy {
         display: grid;
         gap: 3px;
@@ -146,6 +151,10 @@
         cursor: pointer;
         appearance: none;
         transition: background 120ms ease;
+      }
+
+      .switch:disabled {
+        cursor: not-allowed;
       }
 
       .switch::after {
@@ -254,17 +263,17 @@
               <strong>自动合并相同网址的标签页</strong>
               <small>激活已有标签，再关闭重复的新标签</small>
             </span>
-            <input id="deduplicate" class="switch" type="checkbox" />
+            <input id="deduplicate" class="switch" type="checkbox" disabled />
           </label>
           <label class="setting-row">
             <span class="setting-copy">
               <strong>把新窗口并入全屏窗口</strong>
               <small>仅处理单标签普通窗口，且只有一个全屏候选</small>
             </span>
-            <input id="fullscreen" class="switch" type="checkbox" />
+            <input id="fullscreen" class="switch" type="checkbox" disabled />
           </label>
         </div>
-        <p id="feature-status" class="status" role="status" aria-live="polite">更改立即生效</p>
+        <p id="feature-status" class="status" role="status" aria-live="polite">正在读取设置…</p>
       </section>
 
       <section class="card" id="backups">

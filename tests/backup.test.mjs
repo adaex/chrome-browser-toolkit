@@ -629,6 +629,38 @@ test('Chrome 重启后内容相同的多个恢复组不猜测旧快照归属', a
   assert.equal(local.data['tabg:g:523'].id, 523);
 });
 
+test('Chrome 重启后同内容多组复用旧编号时，旧快照归档且存活组重建 active', async () => {
+  const local = createStorage({
+    'tabg:g:521': { ...snapshot, id: 521 },
+    'tabg:meta': { lastInitAt: Date.now() },
+  });
+  const session = createStorage();
+  const restoredGroups = [{ ...group, id: 521 }, { ...group, id: 523 }];
+  const tabs = restoredGroups.map(item => ({
+    groupId: item.id,
+    index: 0,
+    url: snapshot.tabs[0].url,
+    title: snapshot.tabs[0].title,
+  }));
+  globalThis.chrome = {
+    storage: { local, session },
+    tabGroups: { async query() { return restoredGroups; } },
+    tabs: { async query({ groupId }) { return tabs.filter(tab => tab.groupId === groupId); } },
+  };
+
+  await initBackupAllGroups(tabs);
+
+  assert.equal(onlyArchive(local, 521).id, 521);
+  assert.equal(local.data['tabg:g:521'].id, 521);
+  assert.equal(local.data['tabg:g:523'].id, 523);
+  const writesAfterInit = local.writes.length;
+  await backupGroup(521);
+  assert.equal(local.writes.length, writesAfterInit);
+  tabs[0] = { ...tabs[0], title: '新标题' };
+  await backupGroup(521);
+  assert.equal(local.data['tabg:g:521'].tabs[0].title, '新标题');
+});
+
 test('系统时钟回拨后仍执行启动对账', async () => {
   const local = createStorage({ 'tabg:meta': { lastInitAt: Date.now() + 86_400_000 }, 'tabg:g:1': snapshot });
   globalThis.chrome = { storage: { local }, tabGroups: { async query() { return []; } } };

@@ -5,11 +5,19 @@ import test from 'node:test';
 import { loadFeatureSettings } from '../dist/worker/settings.js';
 import { createImage, createProxyIndicatorMock, createStorage, flush } from './helpers.mjs';
 
+const nativeSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (...args) => {
+  const timer = nativeSetTimeout(...args);
+  timer.unref?.();
+  return timer;
+};
+
 let pageId = 0;
 
 async function openOptions(local, incognito = false) {
   const nodes = new Map();
   const downloads = [];
+  const downloadLinks = [];
   const page = new EventTarget();
   globalThis.window = page;
   function element(selector) {
@@ -17,7 +25,7 @@ async function openOptions(local, incognito = false) {
       const node = selector === '#proxy-status-icon'
         ? createImage()
         : Object.assign(new EventTarget(), {
-            textContent: '', checked: false, disabled: false, classList: { toggle() {} },
+            textContent: '', value: '', checked: false, disabled: false, classList: { toggle() {} },
             click() { if (!this.disabled) this.dispatchEvent(new Event('click')); },
           });
       nodes.set(selector, node);
@@ -26,6 +34,12 @@ async function openOptions(local, incognito = false) {
   }
   globalThis.chrome = {
     ...createProxyIndicatorMock(),
+    runtime: {
+      async sendMessage(message) {
+        if (message.operation === 'savePort') await local.set({ proxyPort: message.port });
+        return { ok: true };
+      },
+    },
     storage: { local },
     extension: { inIncognitoContext: incognito },
   };
@@ -33,12 +47,17 @@ async function openOptions(local, incognito = false) {
     querySelector: element,
     createElement(tag) {
       assert.equal(tag, 'a');
-      return { click() { downloads.push(resolveObjectURL(this.href)); } };
+      return {
+        click() {
+          downloads.push(resolveObjectURL(this.href));
+          downloadLinks.push({ download: this.download, href: this.href });
+        },
+      };
     },
   });
   await import(`../dist/options.js?page=${++pageId}`);
   await flush();
-  return { element, downloads, page };
+  return { element, downloads, downloadLinks, page };
 }
 
 function change(input, checked) {
@@ -223,17 +242,26 @@ test('预览已展开时连点刷新只读一次，读取失败后可以重试',
   assert.deepEqual(JSON.parse(element('#backup-output').textContent), local.data);
 });
 
-test('无痕设置页不会枚举、显示或导出普通窗口的备份', async t => {
-  const local = createStorage({ 'tabg:g:1': { title: '普通窗口' } });
+test('无痕设置页不会读写普通窗口的端口、开关或备份', async t => {
+  const local = createStorage({ 'tabg:g:1': { title: '普通窗口' }, proxyPort: 1080 });
   const enumerate = t.mock.method(local, 'getKeys').mock;
   const reads = t.mock.method(local, 'get').mock;
   const { element, downloads } = await openOptions(local, true);
   element('#refresh').dispatchEvent(new Event('click'));
   element('#export').dispatchEvent(new Event('click'));
   toggleDetails(element('#backup-details'), true);
+  change(element('#deduplicate'), false);
+  const submit = new Event('submit', { cancelable: true });
+  element('#proxy-form').dispatchEvent(submit);
   await flush();
+  assert.equal(submit.defaultPrevented, true);
   assert.equal(enumerate.callCount(), 0);
-  assert.ok(reads.calls.every(({ arguments: [keys] }) => keys != null && ![keys].flat().includes('tabg:g:1')));
+  assert.equal(reads.callCount(), 0);
+  assert.deepEqual(local.writes, []);
+  assert.equal(element('#proxy-port').value, '');
+  assert.equal(element('#proxy-port').disabled, true);
+  assert.equal(element('#deduplicate').disabled, true);
+  assert.equal(element('#fullscreen').disabled, true);
   assert.deepEqual(downloads, []);
   assert.equal(element('#backup-output').textContent, '');
 });
@@ -331,3 +359,176 @@ for (const hasGetKeys of [true, false]) {
     assert.equal(output.textContent, '');
   });
 }
+
+test('开关首次读取完成前禁用，读取失败保持禁用，切回重试成功后启用', async t => {
+  const local = createStorage({ 'featureSettings.deduplicate': false });
+  t.mock.method(console, 'error', () => {});
+  const originalGet = local.get;
+  let failOnce = true;
+  local.get = async keys => {
+    if (failOnce && [keys].flat().includes('featureSettings')) {
+      failOnce = false;
+      throw new Error('模拟首次读取失败');
+    }
+    return originalGet(keys);
+  };
+  const { element, page } = await openOptions(local);
+  assert.equal(element('#deduplicate').disabled, true);
+  assert.equal(element('#fullscreen').disabled, true);
+  assert.match(element('#feature-status').textContent, /读取设置失败/);
+
+  page.dispatchEvent(new Event('focus'));
+  await flush();
+  assert.equal(element('#deduplicate').disabled, false);
+  assert.equal(element('#fullscreen').disabled, false);
+  assert.equal(element('#deduplicate').checked, false);
+  assert.equal(element('#fullscreen').checked, true);
+  assert.equal(element('#feature-status').textContent, '更改立即生效');
+});
+
+test('代理端口校验纯整数、保存后规范化，切回其他设置页自动同步且不覆盖未保存输入', async () => {
+  const local = createStorage({ proxyPort: 7890 });
+  const first = await openOptions(local);
+  const second = await openOptions(local);
+  assert.equal(first.element('#proxy-port').value, '7890');
+  assert.equal(second.element('#proxy-port').value, '7890');
+
+  // 拒绝科学计数法等非纯整数输入
+  first.element('#proxy-port').value = '1e3';
+  first.element('#proxy-port').dispatchEvent(new Event('input'));
+  first.element('#proxy-form').dispatchEvent(new Event('submit'));
+  await flush();
+  assert.match(first.element('#proxy-status').textContent, /1–65535/);
+  assert.equal(local.data.proxyPort, 7890);
+
+  // 保存合法输入后规范化并允许另一页切回时同步
+  first.element('#proxy-port').value = '001080';
+  first.element('#proxy-port').dispatchEvent(new Event('input'));
+  first.element('#proxy-form').dispatchEvent(new Event('submit'));
+  await flush();
+  assert.equal(first.element('#proxy-port').value, '1080');
+  assert.equal(local.data.proxyPort, 1080);
+
+  second.page.dispatchEvent(new Event('focus'));
+  await flush();
+  assert.equal(second.element('#proxy-port').value, '1080');
+
+  // 未保存编辑时切回不覆盖输入
+  second.element('#proxy-port').value = '2080';
+  second.element('#proxy-port').dispatchEvent(new Event('input'));
+  local.data.proxyPort = 3080;
+  second.page.dispatchEvent(new Event('focus'));
+  await flush();
+  assert.equal(second.element('#proxy-port').value, '2080');
+});
+
+test('导出 JSON 使用本地日期命名并延迟撤销 Blob URL，点击异常时立即撤销', async t => {
+  const scheduled = [];
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
+    scheduled.push({ callback, delay });
+    return 0;
+  });
+  const NativeDate = globalThis.Date;
+  class FakeDate extends NativeDate {
+    constructor(...args) {
+      if (args.length === 0) super('2026-01-01T23:30:00.000Z');
+      else super(...args);
+    }
+    getFullYear() { return 2026; }
+    getMonth() { return 0; }
+    getDate() { return 2; }
+  }
+  globalThis.Date = FakeDate;
+  t.after(() => { globalThis.Date = NativeDate; });
+
+  const local = createStorage({ 'tabg:g:1': { title: '测试组' } });
+  const { element, downloadLinks } = await openOptions(local);
+
+  element('#export').click();
+  await flush();
+  assert.equal(downloadLinks.length, 1);
+  assert.equal(downloadLinks[0].download, 'tab-group-backup-2026-01-02.json');
+  assert.equal(scheduled.length, 1);
+  assert.ok(scheduled[0].delay >= 1000, `撤销延迟过短：${scheduled[0].delay}`);
+  assert.ok(resolveObjectURL(downloadLinks[0].href));
+
+  scheduled[0].callback();
+  assert.equal(resolveObjectURL(downloadLinks[0].href), undefined);
+
+  t.mock.method(console, 'error', () => {});
+  let leakedUrl;
+  document.createElement = () => ({
+    click() {
+      leakedUrl = this.href;
+      throw new Error('模拟下载触发失败');
+    },
+  });
+  element('#export').click();
+  await flush();
+  assert.ok(leakedUrl);
+  assert.equal(resolveObjectURL(leakedUrl), undefined);
+  assert.match(element('#export-status').textContent, /导出备份失败/);
+});
+
+test('代理端口保存期间的慢读数不覆盖新值，保存途中再编辑给出准确提示，读取失败不盖掉保存失败', async t => {
+  const local = createStorage({ proxyPort: 7890 });
+  const { element, page } = await openOptions(local);
+  const portInput = element('#proxy-port');
+  const form = element('#proxy-form');
+  const status = element('#proxy-status');
+
+  // 慢返回旧读数在保存成功后到达，不覆盖新端口
+  let finishRead;
+  const originalGet = local.get;
+  local.get = () => new Promise(resolve => { finishRead = resolve; });
+  page.dispatchEvent(new Event('focus'));
+  portInput.value = '1080';
+  portInput.dispatchEvent(new Event('input'));
+  form.dispatchEvent(new Event('submit'));
+  await flush();
+  assert.equal(portInput.value, '1080');
+  assert.equal(status.textContent, '代理端口已保存');
+
+  finishRead({ proxyPort: 7890 });
+  await flush();
+  assert.equal(portInput.value, '1080');
+  assert.equal(status.textContent, '代理端口已保存');
+
+  // 保存途中继续编辑输入框，保留新输入并提示仍有未保存修改
+  local.get = originalGet;
+  let finishSave;
+  chrome.runtime.sendMessage = async message => {
+    await new Promise(resolve => { finishSave = resolve; });
+    if (message.operation === 'savePort') await local.set({ proxyPort: message.port });
+    return { ok: true };
+  };
+  portInput.value = '2080';
+  portInput.dispatchEvent(new Event('input'));
+  form.dispatchEvent(new Event('submit'));
+  portInput.value = '3080';
+  portInput.dispatchEvent(new Event('input'));
+  finishSave();
+  await flush();
+  assert.equal(portInput.value, '3080');
+  assert.match(status.textContent, /2080.*未保存/);
+
+  // 未改动输入直接重试保存失败后，切回时的读取失败不覆盖保存失败提示
+  t.mock.method(console, 'error', () => {});
+  chrome.runtime.sendMessage = async message => {
+    if (message.operation === 'savePort') await local.set({ proxyPort: message.port });
+    return { ok: true };
+  };
+  form.dispatchEvent(new Event('submit'));
+  await flush();
+  assert.equal(status.textContent, '代理端口已保存');
+
+  chrome.runtime.sendMessage = async () => ({ ok: false });
+  form.dispatchEvent(new Event('submit'));
+  await flush();
+  assert.match(status.textContent, /保存失败/);
+
+  local.get = async () => { throw new Error('模拟切回读取失败'); };
+  page.dispatchEvent(new Event('focus'));
+  await flush();
+  assert.match(status.textContent, /保存失败/);
+});

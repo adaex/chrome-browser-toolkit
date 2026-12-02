@@ -43,3 +43,11 @@ for (const [name, id, changeInfo, expected] of [
     assert.equal(formerGroupOf(id), -1);
   });
 }
+
+test('启动查询返回前，整窗关闭不触发多余的冷启动重查与对账', async () => {
+  const { listeners, resolveInitial, counts } = await pauseInitialQuery('window-closing');
+  listeners.removed(103, { isWindowClosing: true });
+  resolveInitial([]);
+  await flush();
+  assert.deepEqual(counts, { tabs: 1, groups: 0 });
+});

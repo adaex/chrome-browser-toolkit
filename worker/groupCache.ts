@@ -59,13 +59,24 @@ const groupObjectCache = new Map<number, TabGroup>();
 
 // 对账期间只记哪些组有过更新或删除；最新组对象仍只存一份
 let changesDuringInit: Map<number, 'updated' | 'removed'> | undefined;
+let trackingDepth = 0;
+
+export function beginGroupObjectTracking() {
+  if (trackingDepth++ === 0) changesDuringInit = new Map();
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    if (--trackingDepth === 0) changesDuringInit = undefined;
+  };
+}
 
 export async function trackGroupObjectChanges(reconcile: () => Promise<void>) {
-  changesDuringInit = new Map();
+  const end = beginGroupObjectTracking();
   try {
     await reconcile();
   } finally {
-    changesDuringInit = undefined;
+    end();
   }
 }
 

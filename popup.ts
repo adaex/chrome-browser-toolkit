@@ -1,5 +1,6 @@
 import {
   LOCAL_PROXY_HOST,
+  proxyBlockedMessage,
   proxyModeLabel,
   readProxyStatus,
   setProxyMode,
@@ -25,7 +26,7 @@ function updateDisabled() {
 
 function render(status: ProxyStatus) {
   currentStatus = status;
-  blocked = status.controlledByOther;
+  blocked = status.blockedBy !== undefined;
   setProxyStatusIcon(statusIcon, status.mode);
   socksEndpoint.textContent = `${LOCAL_PROXY_HOST}:${status.port}`;
 
@@ -35,12 +36,12 @@ function render(status: ProxyStatus) {
   }
   updateDisabled();
 
-  if (status.controlledByOther) {
-    showStatus(statusText,'代理由其他扩展控制，请先停用它', true);
+  if (status.blockedBy) {
+    showStatus(statusText, proxyBlockedMessage(status.blockedBy), true);
   } else if (status.portToApply !== undefined) {
     showStatus(statusText, `点击「本机 SOCKS5」可改用已保存的端口 ${status.portToApply}`);
   } else if (status.mode === 'other') {
-    showStatus(statusText,'当前是其他代理模式，选择一项即可替换');
+    showStatus(statusText, '当前是其他代理模式，选择一项即可替换');
   } else {
     showStatus(statusText, `当前：${proxyModeLabel(status.mode)}`);
   }
@@ -52,7 +53,7 @@ async function refresh(errorMessage?: string) {
     const status = await readProxyStatus();
     if (version !== refreshVersion) return;
     render(status);
-    if (errorMessage) showStatus(statusText,errorMessage, true);
+    if (errorMessage) showStatus(statusText, errorMessage, true);
   } catch (error) {
     if (version !== refreshVersion) return;
     setProxyStatusIcon(statusIcon, null);
@@ -61,7 +62,7 @@ async function refresh(errorMessage?: string) {
       input.checked = false;
     }
     updateDisabled();
-    showStatus(statusText,'读取代理状态失败，请重新打开弹窗', true);
+    showStatus(statusText, '读取代理状态失败，请重新打开弹窗', true);
     console.error(error);
   } finally {
     // 初始化期间发生事件时，只有最新一次读取可以启用控件
@@ -80,7 +81,7 @@ for (const input of modeInputs) {
     if (currentStatus?.mode === mode && currentStatus.portToApply === undefined) return;
     busy = true;
     updateDisabled();
-    showStatus(statusText,'正在切换…');
+    showStatus(statusText, '正在切换…');
 
     try {
       await setProxyMode(mode);
@@ -99,7 +100,7 @@ if (chrome.extension.inIncognitoContext) {
   busy = false;
   blocked = true;
   updateDisabled();
-  showStatus(statusText,'请在普通窗口中切换代理');
+  showStatus(statusText, '请在普通窗口中切换代理');
 } else {
   chrome.proxy.settings.onChange.addListener(() => {
     void refresh();

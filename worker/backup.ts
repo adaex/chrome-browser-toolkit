@@ -306,6 +306,8 @@ export function initBackupAllGroups(allTabs?: chrome.tabs.Tab[], force = false) 
 
     // 有待归档快照时跳过节流，优先保住旧组，再处理可能复用编号的新组
     if (unfinishedArchives.size) force = true;
+    // 查询前已发生的归属 miss 会被随后的全量查询覆盖，记为强刷即可，避免多查一次
+    if (!allTabs && consumeColdMiss()) force = true;
     let tabs = allTabs ?? await rebuildGroupCache();
     if (!allTabs && consumeColdMiss()) {
       tabs = await rebuildGroupCache();
@@ -483,11 +485,11 @@ async function reconcileBackup(
     const restoredId = restoredActiveIds.get(id);
     if (restoredId !== undefined) {
       if (restoredId !== id && !currentSnapshotIds.has(id)) toRemove.push(activeKey(id));
-    } else if (!liveIds.has(id)) {
-      if (prior.has(id)) await archiveGroup(id);
-      else toRemove.push(activeKey(id));
-    } else if (currentSnapshotIds.has(id) && prior.has(id)) {
+    } else if (prior.has(id) && (!liveIds.has(id) || currentSnapshotIds.has(id))) {
       await archiveGroup(id);
+      prior.delete(id);
+    } else if (!liveIds.has(id)) {
+      toRemove.push(activeKey(id));
     }
   }
 
